@@ -77,6 +77,11 @@ hang must fail the suite, not stall it.  GLASS_TEST_TIMEOUT moves it.")
                      (if (integerp code) (format nil "exit ~a" code) code))
              (unless (eql code 0)
                (push name fails)
+               ;; every FAIL line, wherever it is -- a script's tail is its summary, and the
+               ;; checks that failed are usually above it -- then the tail for the verdict
+               (let ((lines (ignore-errors (uiop:read-file-lines log))))
+                 (dolist (l (remove-if-not (lambda (l) (search "FAIL" l)) lines))
+                   (format t "        ! ~a~%" l)))
                (dolist (l (tail log 15)) (format t "        | ~a~%" l)))
              (finish-output)))
       (loop while (or queue running)
