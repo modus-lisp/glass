@@ -148,7 +148,9 @@ a transcript further and further in the past, which is worse than a gap and a co
   (rate 16000 :type fixnum)
   (frame-samples 320 :type fixnum)
   (rec nil)                           ; stave's recognizer, loaded once
-  (listener nil)                      ; stave's listener, per utterance
+  (stave-listener nil)                ; stave's listener, per utterance.  Not LISTENER: in an image
+                                      ; with :glass loaded that is CL-TRANSPORT's symbol, so this
+                                      ; file compiled there would not load where it is not.
   (lock (sb-thread:make-mutex :name "glass-hearing"))
   (wake (sb-thread:make-semaphore :name "glass-hearing-wake"))
   (pull-thread nil)
@@ -416,10 +418,10 @@ desktop's last three words welded to the front of it."
 
 (defun %hearing-feed (ear samples)
   "Hand SAMPLES to the listener and take whatever the transcript has become."
-  (unless (ear-listener ear)
-    (setf (ear-listener ear) (funcall (%stave "MAKE-LISTENER") (ear-rec ear)
+  (unless (ear-stave-listener ear)
+    (setf (ear-stave-listener ear) (funcall (%stave "MAKE-LISTENER") (ear-rec ear)
                                       :rate (ear-rate ear))))
-  (let ((text (funcall (%stave "LISTENER-FEED") (ear-listener ear) samples)))
+  (let ((text (funcall (%stave "LISTENER-FEED") (ear-stave-listener ear) samples)))
     (sb-thread:with-mutex ((ear-lock ear))
       (setf (ear-partial ear) text)
       (incf (ear-seconds ear) (/ (length samples) (float (ear-rate ear) 1d0))))))
@@ -429,14 +431,14 @@ desktop's last three words welded to the front of it."
 
 The flush is what a stream owes a file: until it happens the last words are still inside the
 encoder's lookahead, so an utterance that was never ended is an utterance missing its ending."
-  (when (ear-listener ear)
-    (let ((text (funcall (%stave "LISTENER-FINISH") (ear-listener ear))))
+  (when (ear-stave-listener ear)
+    (let ((text (funcall (%stave "LISTENER-FINISH") (ear-stave-listener ear))))
       (sb-thread:with-mutex ((ear-lock ear))
         (setf (ear-partial ear) "")
         (when (plusp (length text))
           (push text (ear-heard ear))
           (incf (ear-utterances ear))))
-      (setf (ear-listener ear) nil)
+      (setf (ear-stave-listener ear) nil)
       (when (plusp (length text)) (%hearing-announce ear text)))))
 
 (defun %hearing-announce (ear text)
@@ -512,7 +514,7 @@ weights and 80 ms to decode a chunk, and neither costs the puller a single frame
       ;; a chunk that would not decode is that utterance lost and recorded as such
       (serious-condition (e)
         (setf (ear-last-error ear) (princ-to-string e)
-              (ear-listener ear) nil)
+              (ear-stave-listener ear) nil)
         (ignore-errors
          (format *error-output* "~&glass hearing: ~a~%" e)
          (force-output *error-output*))

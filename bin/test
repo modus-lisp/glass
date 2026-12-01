@@ -1,0 +1,24 @@
+":" ; exec "${LISP:-sbcl}" --script "$0" "$@"
+;;;; bin/test — glass's tests, offline: the RFB oracle (a client driving the server, chipz
+;;;; checking ZRLE) in the image, then the test and gate scripts under test/ and inspect/,
+;;;; each in a fresh image (see test/suite.lisp for which, and which are run by hand).
+;;;; Exits 0 only if every check passed.  `bin/test --help'.
+
+(require :asdf)
+(when (intersection (uiop:command-line-arguments) '("-h" "--help") :test #'string=)
+  (format t "usage: bin/test~%~%Run glass's offline test suite: the RFB oracle, then the test and gate~%~
+             scripts, four at a time.  No network beyond 127.0.0.1.~%~%~
+             environment:~%  LISP   the Lisp to run on (default: sbcl)~%")
+  (uiop:quit 0))
+
+(let* ((repo (uiop:pathname-parent-directory-pathname (uiop:pathname-directory-pathname *load-truename*)))
+       (ql (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))
+  (unless (or (find-package "QL") (not (probe-file ql))) (load ql))
+  (asdf:initialize-source-registry
+   `(:source-registry (:tree ,(uiop:pathname-parent-directory-pathname repo))
+                      (:exclude "vendor" "deps" ".claude" ".git") :inherit-configuration)))
+
+(uiop:quit (handler-case (progn (handler-bind ((warning #'muffle-warning))
+                                  (asdf:test-system "glass"))
+                                (format t "~&glass: every test passed~%") 0)
+             (error (e) (format t "~&glass: FAILED: ~a~%" e) 1)))

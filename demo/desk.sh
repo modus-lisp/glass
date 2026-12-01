@@ -15,7 +15,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export DESK_DEMO_DIR="$here/"
 
 if [ "${LISP:-modus}" = sbcl ]; then
-  exec sbcl --dynamic-space-size 4096 --non-interactive --load "$here/desk-run.lisp"
+  exec "$LISP" --dynamic-space-size 4096 --non-interactive --load "$here/desk-run.lisp"
 fi
 
 modus=${MODUS:-$(command -v modus || echo "$HOME/modus-main/modus")}

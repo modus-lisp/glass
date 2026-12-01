@@ -64,7 +64,8 @@ give modus a remote display, developed and tested on SBCL first."
      ;; socket.lisp moved to cl-transport/src/listeners.lisp; this borrows it back
      (:file "transports")
      (:file "rfb")
-     (:file "zrle")))))
+     (:file "zrle"))))
+  :in-order-to ((test-op (test-op "glass/test"))))
 
 (asdf:defsystem :glass/client
   :description "The other end of the wire: an RFB (VNC) CLIENT, so a glass desktop
@@ -419,6 +420,13 @@ on modus.  glass/term's grid, VT parser and scribe rendering draw it."
   :description "Self-test for glass: an RFB client that drives the server.  Uses
 chipz as an independent inflate oracle for the ZRLE stream (cram compresses;
 a different library decompresses — a real cross-check)."
-  :depends-on ("glass" "chipz")
+  ;; ...and everything test/suite.lisp's scripts load, so this image compiles it once and
+  ;; the scripts, each in its own process, only load fasls.
+  :depends-on ("glass" "chipz" "glass/client" "glass/text" "glass/desk" "glass/term"
+               "glass/wm" "glass/wm-sound" "glass/mixer-desk" "glass/audio" "glass/mic"
+               "glass/headset" "glass/hearing" "glass/speech" "glass/nostr" "glass/site" "zpng")
   :serial t
-  :components ((:module "test" :serial t :components ((:file "oracle")))))
+  :components ((:module "test" :serial t :components ((:file "oracle")
+                                                      (:file "suite"))))
+  ;; RUN signals an error on a failure: test-op ignores what PERFORM returns.
+  :perform (test-op (o c) (uiop:symbol-call '#:glass/suite '#:run)))

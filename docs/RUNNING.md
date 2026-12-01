@@ -7,11 +7,11 @@ nothing to the full OPEN LOOK desktop.
 ## 1. The self-test — nothing but SBCL and cram
 
 ```sh
-./run-tests.sh          # LISP=sbcl by default; exits non-zero on any failure
+bin/test                # on $LISP (default sbcl); exits non-zero on any failure
 ```
 
 Serves a known pattern to an in-process RFB client and asserts the received pixels
-are exactly what was drawn. No VNC client, no ports, no McCLIM.
+are exactly what was drawn, then runs the test and gate scripts (README, "Build & test"). No VNC client, no ports, no McCLIM.
 
 ## 2. A framebuffer over VNC
 
@@ -28,7 +28,7 @@ default serves a single client and returns — that is what the tests use.
 ## 3. The OPEN LOOK desktop
 
 ```sh
-sbcl --dynamic-space-size 4096 --eval '(require :asdf)' \
+$LISP --dynamic-space-size 4096 --eval '(require :asdf)' \
      --eval '(asdf:load-system "glass/wm")' \
      --eval '(glass.wm:serve-wm 5900 :width 1024 :height 700)'
 ```

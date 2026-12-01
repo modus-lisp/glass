@@ -138,7 +138,7 @@ Sources are [reed](https://github.com/modus-lisp/reed) source thunks — the nex
 frame of mono samples, or `NIL` — so an MP3 player plugs in with no adapter, and
 so does a sink (`sink-source`), which is what a transport is handed. The
 arithmetic (resample / gain / sum) is reed's; this is the session policy on top.
-Gate: `sbcl --non-interactive --load inspect/audio-gate.lisp` (29 checks; the
+Gate: `$LISP --non-interactive --load inspect/audio-gate.lisp` (29 checks; the
 load-bearing ones are the ones a single-listener test cannot make).
 
 ### One bus, a mix per person (`:glass/headset`)
@@ -220,7 +220,7 @@ text field works; pasting into a full-screen TUI does what those characters mean
 there. An app that later reads the clipboard properly simply stops going through
 this path.
 
-Gate: `sbcl --non-interactive --load inspect/clipboard-gate.lisp` (66 checks; the
+Gate: `$LISP --non-interactive --load inspect/clipboard-gate.lisp` (66 checks; the
 load-bearing ones are the ones a bare stored string cannot make — a foreign
 disown, a re-asserted value, a client's own cut text coming back).
 
@@ -275,15 +275,19 @@ uses `chipz` as an independent inflate oracle.
 (asdf:load-system "glass")
 ```
 
-Run the self-test (exits non-zero on any failure):
+Run the tests (offline, about half a minute; exits non-zero on any failure):
 
 ```sh
-./run-tests.sh
+bin/test                # on $LISP, default sbcl
 ```
 
-or from a REPL: `(asdf:load-system "glass/test")` then `(glass/test:run-tests)` —
-returns `T` iff every check passes. It serves a known pattern to an in-process
-RFB client and asserts the received pixels are exactly what was drawn.
+That is the RFB self-test -- a known pattern served to an in-process RFB client, the
+received pixels checked against what was drawn, with chipz checking the ZRLE stream --
+then 21 test and gate scripts under `test/` and `inspect/`, each in its own process with
+a time limit (`GLASS_TEST_TIMEOUT`, 300 s).  `test/suite.lisp` lists them, the ones run
+by hand (they need files in ~/Music, a speech model, or Linux), and the three that fail
+today.  From a REPL: `(asdf:test-system "glass")`, or just the self-test with
+`(asdf:load-system "glass/test")` then `(glass/test:run-tests)`.
 
 [docs/RUNNING.md](docs/RUNNING.md) covers the three ways to bring a session up — the
 self-test, a bare framebuffer, the full desktop — along with what a fresh checkout
