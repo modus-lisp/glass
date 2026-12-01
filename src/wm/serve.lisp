@@ -54,7 +54,7 @@
                 when (and s (fboundp s) (not (find label apps :key #'first :test #'string=)))
                   collect (list label s :width w :height h))))
 
-(defun serve-wm (port &rest args &key width height apps open address clients stop audio-port
+(defun serve-wm (port &rest args &key width height apps open address rfb-path clients stop audio-port
                                       audio-path web-port on-ready)
   "Serve the window manager WIDTH x HEIGHT on PORT: a network thread (every viewer), a
    compositor thread, and this thread the Lisp listener REPL windows evaluate on.  APPS is a
@@ -68,7 +68,7 @@
    thread once the network has bound its listeners, with the home RFB port and the web port (NIL
    if there is none, or it could not be bound) -- e.g. to print the URL, or open a browser on it.
    Returns when the network side does."
-  (declare (ignore width height apps open address clients stop audio-port audio-path web-port))
+  (declare (ignore width height apps open address rfb-path clients stop audio-port audio-path web-port))
   (multiple-value-bind (listener network compositor session)
       (apply #'start-wm port (progn (remf args :on-ready) args))
     (unwind-protect
@@ -209,12 +209,15 @@
   (when (eq glass-repl:*listener* listener) (setf glass-repl:*listener* nil)))
 
 (defun start-wm (port &key (width 800) (height 600) (apps (wm-available-apps)) (open '("Clock"))
-                           (address "127.0.0.1") clients stop audio-port audio-path web-port)
+                           (address "127.0.0.1") rfb-path clients stop audio-port audio-path web-port)
   "SERVE-WM without its listener loop: start the network and compositor threads and return
    (values LISTENER NETWORK COMPOSITOR SESSION) at once.  THIS thread must then serve LISTENER --
    GLASS-REPL:RUN-LISTENER, or GLASS-REPL:LISTENER-TURN from a loop of its own (one process that
    is also a WebRTC gateway) -- and call STOP-WM when the listener stops.  PORT is the home seat's;
-   SESSION (or PORT, or LISTENER) is what WM-SEAT-PORT takes to give a caller a seat of its own."
+   SESSION (or PORT, or LISTENER) is what WM-SEAT-PORT takes to give a caller a seat of its own.
+   RFB-PATH, if given, is a UNIX socket file the home seat listens on INSTEAD of PORT (owner-only:
+   GLASS:UNIX-LISTEN); PORT is then only the session's name for it.  Seats asked for later still
+   get loopback ports on ADDRESS."
   ;; The faces, loaded HERE: the compositor draws text, and a font it loaded itself could not go
   ;; in the shared cache on modus.
   (glass:default-font) (glass:default-font t) (glass-term:term-fonts)
@@ -244,7 +247,7 @@
                                               :arguments (list fb inbox wake apps open sound-box)
                                               :name "glass-wm-compositor")))
          (network (sb-thread:make-thread #'%wm-network
-                                         :arguments (list fb port address clients stop
+                                         :arguments (list fb port address rfb-path clients stop
                                                           inbox wake listener
                                                           sound sound-box audio-port audio-path
                                                           requests replies web-port web-files ports-box)
@@ -254,7 +257,7 @@
 
 ;;; ---- the network thread ----------------------------------------------------------------------
 
-(defun %wm-network (fb port address clients stop inbox wake listener
+(defun %wm-network (fb port address rfb-path clients stop inbox wake listener
                     sound sound-box audio-port audio-path requests replies web-port web-files ports-box)
   "The network thread: every seat's viewers, and the sound's listeners, until SERVE-ENDPOINTS
    returns; then stop the others."
@@ -268,8 +271,14 @@
                       ;; asked for: a phone a phone-shaped desktop, not a letterbox.  The
                       ;; compositor does it, between frames, as it does input.
                       (on-resize (lambda (w h) (post (list :resize w h))))
-                      (home-sock (glass:tcp-listen port :address address))
-                      (home-port (nth-value 1 (sb-bsd-sockets:socket-name home-sock)))
+                      ;; A SOCKET FILE, when one was named: RFB is bytes on a stream, so the
+                      ;; endpoint is unchanged (SERVE-MULTI's docstring), and PORT is only a label.
+                      (home-sock (if rfb-path
+                                     (glass:unix-listen rfb-path)
+                                     (glass:tcp-listen port :address address)))
+                      (home-port (if rfb-path
+                                     port
+                                     (nth-value 1 (sb-bsd-sockets:socket-name home-sock))))
                       (home (glass:make-rfb-endpoint
                              :listen home-sock :fb fb
                              :clipboard (glass:session-clipboard)
@@ -295,8 +304,11 @@
                                                          (glass::ep-listen web)))))
                       (endpoints (if web (list home web) (list home)))
                       (seats '()))                ; ((id endpoint . viewers-last-told) ...)
-                 (format *error-output* "~&glass: RFB server (all clients, one thread) on port ~d (~dx~d)~%"
-                         home-port (glass:fb-width fb) (glass:fb-height fb))
+                 (if rfb-path
+                     (format *error-output* "~&glass: RFB server (all clients, one thread) on ~a (~dx~d)~%"
+                             rfb-path (glass:fb-width fb) (glass:fb-height fb))
+                     (format *error-output* "~&glass: RFB server (all clients, one thread) on port ~d (~dx~d)~%"
+                             home-port (glass:fb-width fb) (glass:fb-height fb)))
                  (when web
                    (format *error-output* "~&glass: the same desk to web browsers on port ~d~%" web-actual))
                  (force-output *error-output*)
