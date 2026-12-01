@@ -49,7 +49,7 @@ applications; kiln's desktop is vessel's `src/serve-desktop.lisp`, on `glass/wm`
 SBCL, Quicklisp and all 38 sibling repos — into one container image:
 
 ```sh
-kiln build && kiln vnc
+kiln build && kiln local --view
 ```
 
 The rest of this file is what that image is doing on your behalf, and what to do

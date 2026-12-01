@@ -167,8 +167,8 @@ depends on it.
 Keep the convenient one-liner, make it sugar over the axes:
 
 ```sh
-kiln run --nostr=ynniv@ynniv.com               # tell by DM, ACL = them, default carrier
-kiln run --nostr=ynniv@ynniv.com --via=tor     # same delivery + auth, onion carrier
+kiln local --vnc-socket --nostr=ynniv@ynniv.com             # tell by DM, ACL = them, default carrier
+kiln local --vnc-socket --nostr=ynniv@ynniv.com --via=tor   # same delivery + auth, onion carrier
 kiln local --vnc-socket --via=tcp              # no relays at all; print the link here
 ```
 
