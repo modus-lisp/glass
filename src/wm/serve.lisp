@@ -54,8 +54,8 @@
                 when (and s (fboundp s) (not (find label apps :key #'first :test #'string=)))
                   collect (list label s :width w :height h))))
 
-(defun serve-wm (port &rest args &key width height apps open address rfb-path clients stop audio-port
-                                      audio-path web-port on-ready)
+(defun serve-wm (port &rest args &key width height apps open address rfb-path density clients stop
+                                      audio-port audio-path web-port on-ready)
   "Serve the window manager WIDTH x HEIGHT on PORT: a network thread (every viewer), a
    compositor thread, and this thread the Lisp listener REPL windows evaluate on.  APPS is a
    list of (LABEL MAKE-FN &key WIDTH HEIGHT), MAKE-FN a symbol or global function returning the
@@ -68,7 +68,8 @@
    thread once the network has bound its listeners, with the home RFB port and the web port (NIL
    if there is none, or it could not be bound) -- e.g. to print the URL, or open a browser on it.
    Returns when the network side does."
-  (declare (ignore width height apps open address rfb-path clients stop audio-port audio-path web-port))
+  (declare (ignore width height apps open address rfb-path density clients stop audio-port audio-path
+                   web-port))
   (multiple-value-bind (listener network compositor session)
       (apply #'start-wm port (progn (remf args :on-ready) args))
     (unwind-protect
@@ -93,6 +94,7 @@
    (replies  :initarg :replies  :reader %session-replies)     ; from the network: its port
    (ports-box :initarg :ports-box :reader %session-ports-box) ; from the network: what it bound
    (ports    :initform nil :accessor %session-ports)
+   (halt     :initarg :halt     :reader %session-halt)       ; to the network: stop (STOP-WM)
    (lock     :initform (sb-thread:make-mutex :name "glass-wm-seats") :reader %session-lock)
    ;; KEY -> (ID PORT FB CLIPBOARD), every seat but the home one, for the life of the session
    (seats    :initform (make-hash-table :test 'equal) :reader %session-seats)
@@ -110,14 +112,43 @@
 
 (defun wm-session (designator)
   "The session DESIGNATOR names: a WM-SESSION, the home seat's RFB port (an integer), or the
-   glass-repl listener START-WM returned.  The newest wins; NIL if none."
-  (if (typep designator 'wm-session)
-      designator
-      (sb-thread:with-mutex (*wm-sessions-lock*)
-        (find-if (lambda (s) (if (integerp designator)
-                                 (eql designator (wm-session-port s))
-                                 (eq designator (wm-session-listener s))))
-                 *wm-sessions*))))
+   glass-repl listener START-WM returned; NIL for the newest session.  The newest wins; NIL if
+   none."
+  (cond ((typep designator 'wm-session) designator)
+        ((null designator)
+         (sb-thread:with-mutex (*wm-sessions-lock*) (first *wm-sessions*)))
+        (t (sb-thread:with-mutex (*wm-sessions-lock*)
+             (find-if (lambda (s) (if (integerp designator)
+                                      (eql designator (wm-session-port s))
+                                      (eq designator (wm-session-listener s))))
+                      *wm-sessions*)))))
+
+(defun wm-session-call (designator fn &key (timeout 10))
+  "Call FN with the session's WM ON THE COMPOSITOR THREAD, and return FN's values here.
+
+   The WM is that thread's own -- its windows, their framebuffers and apps (wm.lisp's header) --
+   so another thread may not touch it; this is how another thread asks it something: a control
+   socket listing the windows, a script opening one by its menu label.  DESIGNATOR is WM-SESSION's
+   (NIL: the newest).  An error in FN is signalled here, not there: the compositor carries on.
+   Signals an error if the compositor does not answer within TIMEOUT seconds.
+
+     (wm-session-call nil (lambda (wm) (mapcar #'surf-title (wm-surfaces wm))))
+     (wm-session-call nil (lambda (wm) (wm-open wm \"Files\")))"
+  (let ((s (or (wm-session designator) (error "glass wm: no session ~s" designator)))
+        (box (glass::%share (glass::make-rfb-mailbox)))
+        (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+    (glass::mb-post (%session-inbox s) (list :call fn box))
+    (glass:wake-signal (%session-wake s))
+    (loop
+      (let ((got (glass::mb-take box)))
+        (when got
+          (let ((r (first got)))
+            (if (eq (first r) :error)
+                (error (second r))
+                (return (values-list (rest r)))))))
+      (when (> (get-internal-real-time) deadline)
+        (error "glass wm: the compositor did not answer within ~d s" timeout))
+      (sleep 0.005))))
 
 (defun %seat-framebuffer (w h)
   "A seat's screen, its pixels in memory every thread may hold (FB-RESIZE allocates them so)."
@@ -201,7 +232,12 @@
 ;;; ---- starting and stopping --------------------------------------------------------------------
 
 (defun stop-wm (listener network compositor)
-  "After START-WM's LISTENER has stopped: wait for its two threads, and let the listener go."
+  "After START-WM's LISTENER has stopped: stop its two threads, wait for them, and let the
+   listener go.  THE NETWORK IS TOLD, not only waited for: it ends when SERVE-ENDPOINTS's STOP
+   says so, and when the listener stopped first -- the main thread unwinding on SIGTERM, a
+   window closed -- nothing else would, and this waited forever with the desktop still up."
+  (let ((s (wm-session listener)))
+    (when s (glass::mb-post (%session-halt s) :halt)))
   (ignore-errors (sb-thread:join-thread network))
   (ignore-errors (sb-thread:join-thread compositor))
   (sb-thread:with-mutex (*wm-sessions-lock*)
@@ -209,7 +245,8 @@
   (when (eq glass-repl:*listener* listener) (setf glass-repl:*listener* nil)))
 
 (defun start-wm (port &key (width 800) (height 600) (apps (wm-available-apps)) (open '("Clock"))
-                           (address "127.0.0.1") rfb-path clients stop audio-port audio-path web-port)
+                           (address "127.0.0.1") rfb-path density clients stop audio-port audio-path
+                           web-port)
   "SERVE-WM without its listener loop: start the network and compositor threads and return
    (values LISTENER NETWORK COMPOSITOR SESSION) at once.  THIS thread must then serve LISTENER --
    GLASS-REPL:RUN-LISTENER, or GLASS-REPL:LISTENER-TURN from a loop of its own (one process that
@@ -217,7 +254,8 @@
    SESSION (or PORT, or LISTENER) is what WM-SEAT-PORT takes to give a caller a seat of its own.
    RFB-PATH, if given, is a UNIX socket file the home seat listens on INSTEAD of PORT (owner-only:
    GLASS:UNIX-LISTEN); PORT is then only the session's name for it.  Seats asked for later still
-   get loopback ports on ADDRESS."
+   get loopback ports on ADDRESS.  DENSITY, if given, is WM-SET-DENSITY's: screen pixels to a point,
+   set before the first window opens."
   ;; The faces, loaded HERE: the compositor draws text, and a font it loaded itself could not go
   ;; in the shared cache on modus.
   (glass:default-font) (glass:default-font t) (glass-term:term-fonts)
@@ -233,6 +271,12 @@
          (requests (glass::%share (glass::make-rfb-mailbox)))
          (replies (glass::%share (glass::make-rfb-mailbox)))
          (ports-box (glass::%share (glass::make-rfb-mailbox)))
+         ;; STOP-WM's word to the network, folded into the caller's STOP (SERVE-ENDPOINTS polls it)
+         (halt (glass::%share (glass::make-rfb-mailbox)))
+         (net-stop (let ((halted nil))
+                     (lambda () (or halted
+                                    (and (glass::mb-take halt) (setf halted t))
+                                    (and stop (funcall stop))))))
          ;; the web's files, found HERE: on modus the network thread may not ask ASDF
          (web-files (and web-port (list (glass.web:web-root) (glass.web:web-index))))
          (wake (glass:make-wake))
@@ -240,14 +284,14 @@
          (session (make-instance 'wm-session :port port :address address :width width :height height
                                              :listener listener :inbox inbox :wake wake
                                              :requests requests :replies replies
-                                             :ports-box ports-box))
+                                             :ports-box ports-box :halt halt))
          (compositor (progn
                        (setf glass-repl:*listener* listener)
                        (sb-thread:make-thread #'%wm-compositor
-                                              :arguments (list fb inbox wake apps open sound-box)
+                                              :arguments (list fb inbox wake apps open sound-box density)
                                               :name "glass-wm-compositor")))
          (network (sb-thread:make-thread #'%wm-network
-                                         :arguments (list fb port address rfb-path clients stop
+                                         :arguments (list fb port address rfb-path clients net-stop
                                                           inbox wake listener
                                                           sound sound-box audio-port audio-path
                                                           requests replies web-port web-files ports-box)
@@ -392,7 +436,7 @@
            (ignore-errors (force-output *error-output*))
            nil)))))
 
-(defun %wm-compositor (fb inbox wake apps open sound-box)
+(defun %wm-compositor (fb inbox wake apps open sound-box density)
   "The compositor thread.  Caches the apps fill as they run are this thread's own, and so is the
    desktop's sound: the mixer the apps play into, ticked by this loop (sound.lisp)."
   (glass.desk:call-with-media-thread
@@ -409,7 +453,7 @@
        (when snd
          (sb-thread:with-mutex (glass::*session-mixer-lock*)
            (unless glass::*session-mixer* (setf glass::*session-mixer* glass.desk:*media-mixer*))))
-       (glass:with-own-glyph-cache () (%wm-compositor-1 fb inbox wake apps open snd))))))
+       (glass:with-own-glyph-cache () (%wm-compositor-1 fb inbox wake apps open snd density))))))
 
 (defun %message-seat (m)
   "The seat id an input message is for: NIL (the home seat) unless it carries one."
@@ -436,10 +480,11 @@
              (let ((seat (wm-find-seat wm id))) (and seat (seat-drag seat)))
              t))))
 
-(defun %wm-compositor-1 (fb inbox wake apps open snd)
+(defun %wm-compositor-1 (fb inbox wake apps open snd density)
   (let ((wm (make-wm fb))
         (input nil) (last-tick 0)
         (poll (floor internal-time-units-per-second 80)))   ; 1/60 s, less a wake's slop
+    (when density (wm-set-density wm density))
     (dolist (a apps)
       (destructuring-bind (label make-fn &key (width 400) (height 300)) a
         (wm-register-app wm label make-fn :width width :height height)))
@@ -464,7 +509,12 @@
                                    (destructuring-bind (mask x y &rest r) (rest m)
                                      (declare (ignore r))
                                      (wm-pointer wm mask x y seat))))
-                       (:resize (when seat (wm-resize-screen wm (second m) (third m) seat))))))))
+                       (:resize (when seat (wm-resize-screen wm (second m) (third m) seat)))
+                       ;; WM-SESSION-CALL: another thread's function, run here, where the WM is
+                       (:call (destructuring-bind (fn box) (rest m)
+                                (glass::mb-post box (handler-case (cons :ok (multiple-value-list
+                                                                             (funcall fn wm)))
+                                                      (error (e) (list :error e)))))))))))
       ;; the sound first: a frame due now is mixed from what the player has queued, and the
       ;; tick after it (the player's query) decodes the next
       (when snd (%app-guard "sound" (funcall 'wm-sound-turn snd)))

@@ -24,7 +24,7 @@
    #:wm-set-layout #:wm-layout #:wm-set-obscured #:wm-obscured #:wm-set-density #:wm-density #:*density* #:wm-wants-fullscreen #:wm-set-fullscreen #:wm-fullscreen #:*rack-units-landscape* #:*rack-min-unit* #:*rack-max-units* #:*rack-title-scale* #:*wm-title-scale*
    #:wm-fb #:wm-surfaces #:wm-apps #:wm-focus #:wm-keyboard-fn
    ;; seats: one person's screen, hands and arrangement of the session's windows
-   #:wm-seat-port #:wm-session #:wm-session-port #:wm-session-seat-keys #:wm-session-seat-clipboard
+   #:wm-seat-port #:wm-session #:wm-session-call #:wm-session-port #:wm-session-seat-keys #:wm-session-seat-clipboard
    #:wm-seats #:wm-home #:wm-add-seat #:wm-find-seat #:*seat*
    #:seat #:seat-id #:seat-key #:seat-home-p #:seat-fb #:seat-focus #:seat-menu #:seat-drag
    #:seat-px #:seat-py #:seat-last-mask #:seat-clipboard #:seat-viewers #:seat-view-count
