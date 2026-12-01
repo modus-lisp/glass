@@ -39,7 +39,9 @@ on `localhost:5900`.  modus's `scripts/glass-desk.lisp` does the same from a sou
 there.
 
 The McCLIM desktop this section used to start (`backend/inspect/serve-desktop.lisp`, with
-its display-numbered ports and control socket) was removed on 2026-11-25.
+its display-numbered ports and control socket) was removed on 2026-11-25.  It lives on, with
+its history, in [glass-mcclim](https://github.com/modus-lisp/glass-mcclim), for legacy CLIM
+applications; kiln's desktop is vessel's `src/serve-desktop.lisp`, on `glass/wm`.
 
 ## Or skip all of it
 
