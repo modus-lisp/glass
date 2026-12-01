@@ -7,7 +7,7 @@
 (load "~/quicklisp/setup.lisp")
 (handler-bind ((warning #'muffle-warning))
   (let ((*standard-output* (make-broadcast-stream)))
-    (ql:quickload '(:glass/term :glass/text :zpng))))
+    (mapc #'require '(:glass/term :glass/text :zpng))))
 (in-package :glass-term)
 
 (defparameter *e* (string (code-char 27)))     ; ESC

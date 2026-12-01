@@ -21,7 +21,7 @@
                       (:exclude "vendor" "deps") :inherit-configuration)))
 (handler-bind ((warning #'muffle-warning))
   (let ((*standard-output* (make-broadcast-stream)))
-    (ql:quickload '(:glass/client :glass/text :zpng))))
+    (mapc #'require '(:glass/client :glass/text :zpng))))
 
 (defpackage #:glass-remote-gate (:use #:cl) (:local-nicknames (#:gc #:glass-client)))
 (in-package #:glass-remote-gate)

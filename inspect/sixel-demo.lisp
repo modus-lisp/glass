@@ -7,7 +7,7 @@
 (require :asdf)
 (load "~/quicklisp/setup.lisp")
 (handler-bind ((warning #'muffle-warning))
-  (let ((*standard-output* (make-broadcast-stream))) (ql:quickload '(:glass/term :glass/text :zpng))))
+  (let ((*standard-output* (make-broadcast-stream))) (mapc #'require '(:glass/term :glass/text :zpng))))
 (in-package :glass-term)
 
 (defun feed-string (tm s) (loop for b across (sb-ext:string-to-octets s :external-format :utf-8) do (feed-byte tm b)))

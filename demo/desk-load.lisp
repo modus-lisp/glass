@@ -6,7 +6,7 @@
 
 (let ((*standard-output* (make-broadcast-stream)))
   (handler-bind ((warning #'muffle-warning))
-    (funcall (read-from-string "ql:quickload") "glass/desk-serve" :silent t)))
+    (require "glass/desk-serve")))
 
 ;;; Media is warp's player.  Optional: without it the Media window says so.  On modus it needs
 ;;; warp's message-passing engine (warp master since 2026-10-14); an older warp loads, and its
@@ -15,7 +15,7 @@
   (handler-case
       (let ((*standard-output* (make-broadcast-stream)))
         (handler-bind ((warning #'muffle-warning))
-          (funcall (read-from-string "ql:quickload") "warp-media/glass" :silent t))
+          (require "warp-media/glass"))
         t)
     (serious-condition (e)
       (format *error-output* "~&desk: no Media (warp-media/glass did not load: ~a)~%" e)
