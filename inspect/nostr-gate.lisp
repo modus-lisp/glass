@@ -1227,21 +1227,28 @@ wherever it matters, because the file is the half that survives a restart."
 ;;; SBCL loads plain :glass and reports what packages exist in it.
 
 (defparameter *child-script* "/tmp/glass-nostr-gate-nocrypto.lisp")
+;; The child finds systems where this image did: the directory holding this glass checkout and
+;; its siblings (glass needs cl-transport, cram ...), not a path on one machine.
+(defparameter *child-tree*
+  (namestring (uiop:pathname-parent-directory-pathname (asdf:system-source-directory :glass))))
 (with-open-file (s *child-script* :direction :output :if-exists :supersede
                                   :if-does-not-exist :create)
-  (write-string "(require :asdf)
-(load \"~/quicklisp/setup.lisp\")
-(push #p\"/home/claude/glass/\" asdf:*central-registry*)
+  (write-string (concatenate 'string "(require :asdf)
+(let ((ql (merge-pathnames \"quicklisp/setup.lisp\" (user-homedir-pathname))))
+  (when (probe-file ql) (load ql)))
+(asdf:initialize-source-registry
+ '(:source-registry (:tree " (prin1-to-string *child-tree*) ") (:exclude \"vendor\" \"deps\" \".claude\" \".git\") :inherit-configuration))
 (handler-bind ((warning #'muffle-warning))
   (let ((*standard-output* (make-broadcast-stream))) (asdf:load-system :glass)))
 (format t \"~&VERDICT ~a ~a~%\"
         (if (find-package :ironclad) \"ironclad\" \"no-ironclad\")
         (if (find-package :cl-nostr.keys) \"cl-nostr\" \"no-cl-nostr\"))
 (finish-output)
-" s))
+") s))
 (let* ((out (make-string-output-stream))
-       (proc (sb-ext:run-program "sbcl" (list "--non-interactive" "--disable-debugger"
-                                              "--load" *child-script*)
+       (proc (sb-ext:run-program (or (uiop:getenv "LISP") "sbcl")
+                                 (list "--non-interactive" "--disable-debugger"
+                                       "--load" *child-script*)
                                  :output out :error out :search t))
        (said (get-output-stream-string out)))
   (ok "a child image that loads only :glass exits cleanly"
