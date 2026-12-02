@@ -10,7 +10,7 @@
 ;;;; with coverage anti-aliasing in FIXNUM arithmetic only -- 1/16-pixel coordinates, unit
 ;;;; normals scaled by 4096 -- and only along each row's span of the shape, so a frame is a few
 ;;;; thousand pixels of integer work besides the copy.  (Floating point here would box on modus:
-;;;; a double per operation per pixel.)
+;;;; a double per operation per pixel.)  A frame allocates only the three angles' few doubles.
 
 (in-package :glass.desk)
 
@@ -30,160 +30,224 @@
                         (ash (floor (+ (* (ldb (byte 8 8) bg) na) (* (ldb (byte 8 8) color) a) 127) 255) 8)
                         (floor (+ (* (ldb (byte 8 0) bg) na) (* (ldb (byte 8 0) color) a) 127) 255)))))))
 
-(defun %sc-polygon (fb pts color)
-  "Fill the convex polygon PTS (a list of (X . Y) in 1/16 pixels) with COLOR, anti-aliased."
-  (let* ((n (length pts))
-         (cx (round (reduce #'+ pts :key #'car) n)) (cy (round (reduce #'+ pts :key #'cdr) n))
-         ;; each edge as NX NY C: inside where NX*X + NY*Y <= C*4096, (NX,NY) the outward unit normal
-         (edges (loop for (a . rest) on pts
-                      for b = (or (first rest) (first pts))
-                      collect (let* ((dx (- (car b) (car a))) (dy (- (cdr b) (cdr a)))
-                                     (len (max 1 (isqrt (+ (* dx dx) (* dy dy)))))
-                                     (nx (round (* dy +sc-one+) len)) (ny (round (* (- dx) +sc-one+) len))
-                                     (c (floor (+ (* nx (car a)) (* ny (cdr a))) +sc-one+)))
-                                ;; outward: the centre must be inside
-                                (if (> (- (floor (+ (* nx cx) (* ny cy)) +sc-one+) c) 0)
-                                    (list (- nx) (- ny) (- c))
-                                    (list nx ny c)))))
-         (w (glass:fb-width fb)) (h (glass:fb-height fb)) (px (glass:fb-pixels fb))
-         (y0 (max 0 (1- (floor (reduce #'min pts :key #'cdr) +sc-sub+))))
-         (y1 (min (1- h) (1+ (ceiling (reduce #'max pts :key #'cdr) +sc-sub+))))
-         (xl (max 0 (1- (floor (reduce #'min pts :key #'car) +sc-sub+))))
-         (xr (min (1- w) (1+ (ceiling (reduce #'max pts :key #'car) +sc-sub+))))
-         (ev (coerce (loop for e in edges append e) '(simple-array fixnum (*))))
-         (ne (length edges)))
-    (declare (type (simple-array (unsigned-byte 32) (*)) px) (type (simple-array fixnum (*)) ev)
-             (fixnum w h y0 y1 xl xr ne))
-    (loop for y fixnum from y0 to y1 do
-      (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr))
-        (declare (fixnum py lo hi))
-        ;; the row's span: every edge's half-plane, widened by a pixel for the fringe
-        (dotimes (k ne)
-          (let* ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
-                 (r (- (* (+ c +sc-sub+) +sc-one+) (* ny py))))
-            (declare (fixnum nx ny c r))
-            (cond ((> nx 0) (setf hi (min hi (floor (- (floor r nx) 8) +sc-sub+))))
-                  ((< nx 0) (setf lo (max lo (ceiling (- (ceiling r nx) 8) +sc-sub+))))
-                  ((< r 0) (setf hi -1)))))
-        (loop for x fixnum from lo to hi do
-          (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
-            (declare (fixnum pxx dmax))
-            (dotimes (k ne)
-              (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
-                          (aref ev (+ 2 (* 3 k))))))
-                (declare (fixnum d))
-                (when (> d dmax) (setf dmax d))))
-            (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))))
+
+;;; NOTHING HERE ALLOCATES A FRAME: points and edges are scratch fixnum vectors made with the window,
+;;; and only FLOOR divides (modus's CEILING and ISQRT allocate on fixnums; FLOOR does not).  A clock
+;;; that made 100 KB of garbage a frame brought the desk's collector round every few seconds.
+
+(declaim (inline %sc-ceil))
+(defun %sc-ceil (a b)
+  "CEILING of A by a positive B, by FLOOR."
+  (declare (fixnum a b))
+  (- (floor (- a) b)))
+
+(defun %sc-isqrt (n)
+  "ISQRT of a non-negative fixnum N, by Newton's method in fixnums."
+  (declare (fixnum n))
+  (if (< n 2)
+      n
+      (let ((x (ash 1 (ash (1+ (integer-length n)) -1))))   ; at or above the root
+        (declare (fixnum x))
+        (loop (let ((y (ash (+ x (floor n x)) -1)))
+                (declare (fixnum y))
+                (when (>= y x) (return x))
+                (setf x y))))))
+
+(defun make-sc-scratch ()
+  "Points (four, X Y each) and edges (four, NX NY C each) for one polygon at a time."
+  (cons (make-array 8 :element-type 'fixnum :initial-element 0)
+        (make-array 12 :element-type 'fixnum :initial-element 0)))
+
+(defun %sc-polygon (fb pts n color ev)
+  "Fill the convex polygon of the N points in PTS (X Y ..., 1/16 pixels) with COLOR, anti-aliased.
+   EV is scratch for its edges, 3N fixnums."
+  (declare (type (simple-array fixnum (*)) pts ev) (fixnum n color))
+  (let ((cx 0) (cy 0)
+        (minx most-positive-fixnum) (maxx most-negative-fixnum)
+        (miny most-positive-fixnum) (maxy most-negative-fixnum))
+    (declare (fixnum cx cy minx maxx miny maxy))
+    (dotimes (i n)
+      (let ((x (aref pts (* 2 i))) (y (aref pts (1+ (* 2 i)))))
+        (incf cx x) (incf cy y)
+        (setf minx (min minx x) maxx (max maxx x) miny (min miny y) maxy (max maxy y))))
+    (setf cx (floor cx n) cy (floor cy n))
+    ;; each edge as NX NY C: inside where NX*X + NY*Y <= C*4096, (NX,NY) the outward unit normal
+    (dotimes (i n)
+      (let* ((j (if (= (1+ i) n) 0 (1+ i)))
+             (ax (aref pts (* 2 i))) (ay (aref pts (1+ (* 2 i))))
+             (dx (- (aref pts (* 2 j)) ax)) (dy (- (aref pts (1+ (* 2 j))) ay))
+             (len (max 1 (%sc-isqrt (+ (* dx dx) (* dy dy)))))
+             (nx (floor (* dy +sc-one+) len)) (ny (floor (* (- dx) +sc-one+) len))
+             (c (floor (+ (* nx ax) (* ny ay)) +sc-one+)))
+        (declare (fixnum j ax ay dx dy len nx ny c))
+        (when (> (- (floor (+ (* nx cx) (* ny cy)) +sc-one+) c) 0)   ; outward: the centre is inside
+          (setf nx (- nx) ny (- ny) c (- c)))
+        (setf (aref ev (* 3 i)) nx (aref ev (+ 1 (* 3 i))) ny (aref ev (+ 2 (* 3 i))) c)))
+    (let* ((w (glass:fb-width fb)) (h (glass:fb-height fb)) (px (glass:fb-pixels fb))
+           (y0 (max 0 (1- (floor miny +sc-sub+)))) (y1 (min (1- h) (1+ (%sc-ceil maxy +sc-sub+))))
+           (xl (max 0 (1- (floor minx +sc-sub+)))) (xr (min (1- w) (1+ (%sc-ceil maxx +sc-sub+)))))
+      (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum w h y0 y1 xl xr))
+      (loop for y fixnum from y0 to y1 do
+        (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr))
+          (declare (fixnum py lo hi))
+          ;; the row's span: every edge's half-plane, widened by a pixel for the fringe
+          (dotimes (k n)
+            (let* ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
+                   (r (- (* (+ c +sc-sub+) +sc-one+) (* ny py))))
+              (declare (fixnum nx ny c r))
+              (cond ((> nx 0) (setf hi (min hi (floor (- (floor r nx) 8) +sc-sub+))))
+                    ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
+                    ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (floor r (- nx))) 8) +sc-sub+))))
+                    ((< r 0) (setf hi -1)))))
+          (loop for x fixnum from lo to hi do
+            (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
+              (declare (fixnum pxx dmax))
+              (dotimes (k n)
+                (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
+                            (aref ev (+ 2 (* 3 k))))))
+                  (declare (fixnum d))
+                  (when (> d dmax) (setf dmax d))))
+              (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16)))))))))))
 
 (defun %sc-disc (fb cx cy r color)
-  "Fill the disc of radius R at (CX,CY), all in 1/16 pixels, with COLOR, anti-aliased."
+  "Fill the disc of radius R at (CX,CY), all in 1/16 pixels, with COLOR, anti-aliased: the fringe's
+   distance from the rim taken from the squared distance, (D^2 - R^2) / 2R, with no root a pixel."
+  (declare (fixnum cx cy r color))
   (let* ((w (glass:fb-width fb)) (h (glass:fb-height fb)) (px (glass:fb-pixels fb))
-         (r1 (+ r +sc-sub+))
-         (y0 (max 0 (floor (- cy r1) +sc-sub+))) (y1 (min (1- h) (ceiling (+ cy r1) +sc-sub+))))
-    (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum w h r r1 y0 y1 cx cy))
+         (r1 (+ r +sc-sub+)) (rin (max 0 (- r 8)))
+         (in2 (* rin rin)) (out2 (* (+ r 8) (+ r 8))) (r2 (* r r)) (2r (max 1 (* 2 r)))
+         (y0 (max 0 (floor (- cy r1) +sc-sub+))) (y1 (min (1- h) (%sc-ceil (+ cy r1) +sc-sub+))))
+    (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum w h r1 rin in2 out2 r2 2r y0 y1))
     (loop for y fixnum from y0 to y1 do
       (let* ((dy (- (+ (* y +sc-sub+) 8) cy))
              (span (- (* r1 r1) (* dy dy))))
         (declare (fixnum dy span))
         (when (> span 0)
-          (let* ((half (isqrt span))
+          (let* ((half (%sc-isqrt span))
                  (lo (max 0 (floor (- cx half) +sc-sub+)))
-                 (hi (min (1- w) (ceiling (+ cx half) +sc-sub+))))
+                 (hi (min (1- w) (%sc-ceil (+ cx half) +sc-sub+))))
             (declare (fixnum half lo hi))
             (loop for x fixnum from lo to hi do
               (let* ((dx (- (+ (* x +sc-sub+) 8) cx))
-                     (d (- (isqrt (+ (* dx dx) (* dy dy))) r)))
-                (declare (fixnum dx d))
-                (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 d) 16))))))))))))
+                     (d2 (+ (* dx dx) (* dy dy))))
+                (declare (fixnum dx d2))
+                (cond ((<= d2 in2) (%sc-blend px (+ x (* y w)) color 255))
+                      ((< d2 out2)
+                       (let ((dd (floor (- d2 r2) 2r)))
+                         (declare (fixnum dd))
+                         (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dd) 16)))))))))))))))
 
-(defun %sc-bar (fb cx cy angle from to w-in w-out color)
-  "A hand: a bar from FROM to TO along ANGLE (radians clockwise from twelve) out of (CX,CY), WIDE
-   W-IN at FROM and W-OUT at TO -- all lengths in 1/16 pixels."
-  (let* ((s (sin angle)) (c (- (cos angle)))   ; along: (s, c) on a screen whose y grows down
-         (ax (+ cx (* from s))) (ay (+ cy (* from c)))
-         (bx (+ cx (* to s))) (by (+ cy (* to c)))
-         (pi-x (* (- c) 0.5)) (pi-y (* s 0.5)))    ; across, half a unit
-    (%sc-polygon fb (list (cons (round (+ ax (* pi-x w-in))) (round (+ ay (* pi-y w-in))))
-                          (cons (round (+ bx (* pi-x w-out))) (round (+ by (* pi-y w-out))))
-                          (cons (round (- bx (* pi-x w-out))) (round (- by (* pi-y w-out))))
-                          (cons (round (- ax (* pi-x w-in))) (round (- ay (* pi-y w-in)))))
-                 color)))
+(defun %sc-bar (fb cx cy sn cs from to w-in w-out color scratch)
+  "A hand: a bar along the direction (SN, CS) -- sine and cosine of its angle clockwise from twelve,
+   times 65536 -- from FROM to TO out of (CX,CY), W-IN wide at FROM and W-OUT at TO; all fixnums, the
+   lengths in 1/16 pixels.  SCRATCH is MAKE-SC-SCRATCH's."
+  (declare (fixnum cx cy sn cs from to w-in w-out color))
+  (let* ((pts (car scratch))
+         (ux sn) (uy (- cs))                        ; along, on a screen whose y grows down
+         (ax (+ cx (floor (* from ux) 65536))) (ay (+ cy (floor (* from uy) 65536)))
+         (bx (+ cx (floor (* to ux) 65536))) (by (+ cy (floor (* to uy) 65536)))
+         ;; across, half the width: (-UY, UX) / 2
+         (ix (floor (* (- uy) w-in) 131072)) (iy (floor (* ux w-in) 131072))
+         (ox (floor (* (- uy) w-out) 131072)) (oy (floor (* ux w-out) 131072)))
+    (declare (type (simple-array fixnum (*)) pts) (fixnum ux uy ax ay bx by ix iy ox oy))
+    (setf (aref pts 0) (+ ax ix) (aref pts 1) (+ ay iy)
+          (aref pts 2) (+ bx ox) (aref pts 3) (+ by oy)
+          (aref pts 4) (- bx ox) (aref pts 5) (- by oy)
+          (aref pts 6) (- ax ix) (aref pts 7) (- ay iy))
+    (%sc-polygon fb pts 4 color (cdr scratch))))
+
+(defun %sc-dir (angle)
+  "(values SN CS): the sine and cosine of ANGLE (radians), times 65536."
+  (values (round (* 65536 (sin angle))) (round (* 65536 (cos angle)))))
 
 (defparameter *station-clock-bg* #x10141a)
 
 (defun %sc-draw-face (face)
-  "The dial into FACE: a black ring, the white face, sixty marks."
+  "The dial into FACE: a ring, the white face, sixty marks.  Its radius, 1/16 pixels."
   (glass:fb-fill face *station-clock-bg*)
   (let* ((w (glass:fb-width face)) (h (glass:fb-height face))
          (cx (* w 8)) (cy (* h 8))
-         (rr (floor (* (min w h) +sc-sub+ 47) 100)))       ; the ring's radius: 94% of the half-size
-    (%sc-disc face cx cy rr #x3a3f47)
-    (%sc-disc face cx cy (floor (* rr 95) 100) #xfafafa)
-    (dotimes (i 60)
-      (let ((a (* i (/ pi 30))))
-        (if (zerop (mod i 5))
-            (%sc-bar face cx cy a (* rr 0.69) (* rr 0.91) (* rr 0.075) (* rr 0.075) #x111111)
-            (%sc-bar face cx cy a (* rr 0.85) (* rr 0.91) (* rr 0.026) (* rr 0.026) #x111111))))
+         (rr (floor (* (min w h) +sc-sub+ 47) 100))       ; the ring's radius: 94% of the half-size
+         (scratch (make-sc-scratch)))
+    (flet ((of (k) (round (* rr k))))
+      (%sc-disc face cx cy rr #x3a3f47)
+      (%sc-disc face cx cy (floor (* rr 95) 100) #xfafafa)
+      (dotimes (i 60)
+        (multiple-value-bind (sn cs) (%sc-dir (* i (/ pi 30)))
+          (if (zerop (mod i 5))
+              (%sc-bar face cx cy sn cs (of 0.69) (of 0.91) (of 0.075) (of 0.075) #x111111 scratch)
+              (%sc-bar face cx cy sn cs (of 0.85) (of 0.91) (of 0.026) (of 0.026) #x111111 scratch)))))
     rr))
 
 (defun %sc-wall-clock ()
-  "A function answering the time now, as universal seconds with their fraction (a ratio of
-   internal time units): GET-UNIVERSAL-TIME's second, its phase found by watching it change and
-   carried between changes by the internal real clock."
+  "A function answering the time now as (values UT MICROSECONDS): GET-UNIVERSAL-TIME's second and
+   how far into it, its phase found by watching it change and carried between changes by the
+   internal real clock -- all fixnums."
   (let ((base-ut nil) (base-irt 0) (last-ut (get-universal-time))
         (units internal-time-units-per-second))
     (lambda ()
       (let ((ut (get-universal-time)) (irt (get-internal-real-time)))
         (when (/= ut last-ut)
-          ;; a second has just turned: anchor to it, or re-anchor if the carried phase has drifted
-          ;; more than 20 ms from the change we just saw
+          ;; a second has just turned: anchor to it, or re-anchor if the carried phase is more than
+          ;; 50 ms from the change just seen
           (setf last-ut ut)
-          (let ((phase (if base-ut (mod (- irt base-irt) units) 0)))
-            (when (or (null base-ut) (< (* 50 units) (* 1000 phase) (* 980 units))
-                      (/= ut (+ base-ut (floor (- irt base-irt) units))))
+          (multiple-value-bind (whole phase) (if base-ut (floor (- irt base-irt) units) (values 0 0))
+            (when (or (null base-ut) (/= ut (+ base-ut whole))
+                      (< (floor units 20) phase (- units (floor units 50))))
               (setf base-ut ut base-irt irt))))
         (if base-ut
-            (+ base-ut (/ (- irt base-irt) units))
-            ut)))))
+            (multiple-value-bind (whole phase) (floor (- irt base-irt) units)
+              (values (+ base-ut whole) (floor (* phase 1000000) units)))
+            (values ut 0))))))
 
 (defun station-clock-app (fb &key zone)
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own."
   (let* ((face (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*))
-         (rr (%sc-draw-face face))
+         (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
-         (shown nil))
-    (values nil nil
-            ;; DIRTY-P: every frame the hands are somewhere new
-            (lambda ()
-              (let* ((tm (funcall now))
-                     (ut (floor tm))
-                     (frac (- tm ut)))
-                (multiple-value-bind (s m h) (if zone (decode-universal-time ut zone) (decode-universal-time ut))
-                  (let* ((sec (+ s frac))
-                         ;; the sweep: 360 degrees in 58.5 s, then a rest at twelve for the minute's turn
-                         (sweep (if (< sec 117/2) (/ sec 117/2) 0))
-                         (key (list sweep m h)))
-                    (unless (equal key shown)
-                      (setf shown key)
-                      (replace (glass:fb-pixels fb) (glass:fb-pixels face))
-                      (let ((cx (* (glass:fb-width fb) 8)) (cy (* (glass:fb-height fb) 8))
-                            (2pi (* 2 pi)))
-                        (%sc-bar fb cx cy (* 2pi (/ (+ (mod h 12) (/ m 60)) 12))
-                                 (* rr -0.24) (* rr 0.64) (* rr 0.13) (* rr 0.105) #x111111)
-                        (%sc-bar fb cx cy (* 2pi (/ m 60))
-                                 (* rr -0.24) (* rr 0.9) (* rr 0.105) (* rr 0.08) #x111111)
-                        (let ((a (* 2pi (float sweep 1d0))) (red #xd01010))
-                          (%sc-bar fb cx cy a (* rr -0.32) (* rr 0.62) (* rr 0.026) (* rr 0.022) red)
-                          (%sc-disc fb (round (+ cx (* rr 0.62 (sin a)))) (round (- cy (* rr 0.62 (cos a))))
-                                    (round (* rr 0.105)) red)
-                          (%sc-disc fb cx cy (round (* rr 0.03)) red)))
-                      (glass:fb-touch fb)
-                      t)))))
-            nil
-            nil
-            ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
-            (lambda (w h)
-              (glass:fb-resize fb w h *station-clock-bg*)
-              (glass:fb-resize face w h *station-clock-bg*)
-              (setf rr (%sc-draw-face face) shown nil)))))
+         (rr 0) (geo nil)
+         (shown-sweep -1) (shown-m -1) (shown-h -1))
+    (labels ((layout ()
+               ;; the hands' lengths and widths in 1/16 pixels, once a size
+               (setf rr (%sc-draw-face face)
+                     geo (map '(simple-array fixnum (*)) (lambda (k) (round (* rr k)))
+                              '(-0.24 0.64 0.13 0.105      ; hour: from, to, wide at each end
+                                -0.24 0.9 0.105 0.08       ; minute
+                                -0.32 0.62 0.026 0.022     ; second
+                                0.62 0.105 0.03))          ; the second hand's disc: at, radius; the hub
+                     shown-sweep -1)))
+      (layout)
+      (values nil nil
+              ;; DIRTY-P: every frame the hands are somewhere new
+              (lambda ()
+                (multiple-value-bind (ut us) (funcall now)
+                  (multiple-value-bind (s m h) (if zone (decode-universal-time ut zone) (decode-universal-time ut))
+                    (let* ((sec-us (+ (* s 1000000) us))
+                           ;; the sweep, millionths of a turn: round in 58.5 s, then at rest at twelve
+                           ;; for the minute's turn
+                           (sweep (if (< sec-us 58500000) (floor (* sec-us 1000000) 58500000) 0)))
+                      (declare (fixnum sec-us sweep))
+                      (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
+                        (setf shown-sweep sweep shown-m m shown-h h)
+                        (replace (glass:fb-pixels fb) (glass:fb-pixels face))
+                        (let ((cx (* (glass:fb-width fb) 8)) (cy (* (glass:fb-height fb) 8)) (g geo) (red #xd01010))
+                          (declare (type (simple-array fixnum (*)) g))
+                          (multiple-value-bind (sn cs) (%sc-dir (* (+ (* 60 (mod h 12)) m) (/ (* 2 pi) 720)))
+                            (%sc-bar fb cx cy sn cs (aref g 0) (aref g 1) (aref g 2) (aref g 3) #x111111 scratch))
+                          (multiple-value-bind (sn cs) (%sc-dir (* m (/ (* 2 pi) 60)))
+                            (%sc-bar fb cx cy sn cs (aref g 4) (aref g 5) (aref g 6) (aref g 7) #x111111 scratch))
+                          (multiple-value-bind (sn cs) (%sc-dir (* sweep (/ (* 2 pi) 1000000)))
+                            (%sc-bar fb cx cy sn cs (aref g 8) (aref g 9) (aref g 10) (aref g 11) red scratch)
+                            (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
+                                      (aref g 13) red))
+                          (%sc-disc fb cx cy (aref g 14) red))
+                        (glass:fb-touch fb)
+                        t)))))
+              nil
+              nil
+              ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
+              (lambda (w h)
+                (glass:fb-resize fb w h *station-clock-bg*)
+                (glass:fb-resize face w h *station-clock-bg*)
+                (layout))))))
