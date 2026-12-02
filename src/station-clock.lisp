@@ -10,7 +10,7 @@
 ;;;; with coverage anti-aliasing in FIXNUM arithmetic only -- 1/16-pixel coordinates, unit
 ;;;; normals scaled by 4096 -- and only along each row's span of the shape, so a frame is a few
 ;;;; thousand pixels of integer work besides the copy.  (Floating point here would box on modus:
-;;;; a double per operation per pixel.)  A frame allocates only the three angles' few doubles.
+;;;; a double per operation per pixel.)  A frame allocates only the three hands' sines and cosines.
 
 (in-package :glass.desk)
 
@@ -156,9 +156,14 @@
           (aref pts 6) (- ax ix) (aref pts 7) (- ay iy))
     (%sc-polygon fb pts 4 color (cdr scratch))))
 
-(defun %sc-dir (angle)
-  "(values SN CS): the sine and cosine of ANGLE (radians), times 65536."
-  (values (round (* 65536 (sin angle))) (round (* 65536 (cos angle)))))
+(defun %sc-dir (num den)
+  "(values SN CS): the sine and cosine of the angle NUM/DEN of a turn, times 65536.  Typed
+   doubles, so on modus the two results of SIN and COS are the only boxes."
+  (declare (fixnum num den))
+  (let* ((a (* (float num 1d0) (/ 6.283185307179586d0 (float den 1d0))))
+         (s (sin a)) (c (cos a)))
+    (declare (double-float a s c))
+    (values (the fixnum (round (* 65536d0 s))) (the fixnum (round (* 65536d0 c))))))
 
 (defparameter *station-clock-bg* #x10141a)
 
@@ -173,7 +178,7 @@
       (%sc-disc face cx cy rr #x3a3f47)
       (%sc-disc face cx cy (floor (* rr 95) 100) #xfafafa)
       (dotimes (i 60)
-        (multiple-value-bind (sn cs) (%sc-dir (* i (/ pi 30)))
+        (multiple-value-bind (sn cs) (%sc-dir i 60)
           (if (zerop (mod i 5))
               (%sc-bar face cx cy sn cs (of 0.69) (of 0.91) (of 0.075) (of 0.075) #x111111 scratch)
               (%sc-bar face cx cy sn cs (of 0.85) (of 0.91) (of 0.026) (of 0.026) #x111111 scratch)))))
@@ -233,11 +238,11 @@
                         (replace (glass:fb-pixels fb) (glass:fb-pixels face))
                         (let ((cx (* (glass:fb-width fb) 8)) (cy (* (glass:fb-height fb) 8)) (g geo) (red #xd01010))
                           (declare (type (simple-array fixnum (*)) g))
-                          (multiple-value-bind (sn cs) (%sc-dir (* (+ (* 60 (mod h 12)) m) (/ (* 2 pi) 720)))
+                          (multiple-value-bind (sn cs) (%sc-dir (+ (* 60 (mod h 12)) m) 720)
                             (%sc-bar fb cx cy sn cs (aref g 0) (aref g 1) (aref g 2) (aref g 3) #x111111 scratch))
-                          (multiple-value-bind (sn cs) (%sc-dir (* m (/ (* 2 pi) 60)))
+                          (multiple-value-bind (sn cs) (%sc-dir m 60)
                             (%sc-bar fb cx cy sn cs (aref g 4) (aref g 5) (aref g 6) (aref g 7) #x111111 scratch))
-                          (multiple-value-bind (sn cs) (%sc-dir (* sweep (/ (* 2 pi) 1000000)))
+                          (multiple-value-bind (sn cs) (%sc-dir sweep 1000000)
                             (%sc-bar fb cx cy sn cs (aref g 8) (aref g 9) (aref g 10) (aref g 11) red scratch)
                             (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
                                       (aref g 13) red))
