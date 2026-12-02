@@ -134,7 +134,9 @@ functions over the app contract both desktops host (glass/desk and glass/wm), an
   :components ((:module "src" :serial t :components ((:file "desk-apps")
                                                      ;; Media's Stations panel: internet radio
                                                      ;; through spool, found by name (no dependency)
-                                                     (:file "media-radio")))))
+                                                     (:file "media-radio")
+                                                     ;; a railway station clock, to watch the frame rate by
+                                                     (:file "station-clock")))))
 
 (asdf:defsystem :glass/media-folder
   :description "What Media's folder tabs (Pictures, Documents) share: a folder never left for one
