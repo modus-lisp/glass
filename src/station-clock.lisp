@@ -10,12 +10,20 @@
 ;;;; with coverage anti-aliasing in FIXNUM arithmetic only -- 1/16-pixel coordinates, unit
 ;;;; normals scaled by 4096 -- and only along each row's span of the shape, so a frame is a few
 ;;;; thousand pixels of integer work besides the copy.  (Floating point here would box on modus:
-;;;; a double per operation per pixel.)  A frame allocates only the three hands' sines and cosines.
+;;;; a double per operation per pixel.)  The hands' sines and cosines are integer CORDIC too
+;;;; (%SC-DIR), so a frame allocates nothing but the sweep's one NUM * 2^20.
 
 (in-package :glass.desk)
 
 (defconstant +sc-sub+ 16 "Subpixel units to a pixel.")
 (defconstant +sc-one+ 4096 "A unit normal's length.")
+
+(declaim (inline %sc-div255))
+(defun %sc-div255 (x)
+  "(FLOOR X 255) for 0 <= X <= 255*255+127, by shifts (checked exhaustively): a blend divides three
+   times a pixel, and a CPU with no divide instruction does each in a loop."
+  (declare (fixnum x))
+  (ash (+ x 1 (ash x -8)) -8))
 
 (defun %sc-blend (px i color a)
   "Pixel I of PX, COLOR over it at coverage A (0-255)."
@@ -26,9 +34,9 @@
         (let* ((bg (aref px i)) (na (- 255 a)))
           (declare (fixnum bg na))
           (setf (aref px i)
-                (logior (ash (floor (+ (* (ldb (byte 8 16) bg) na) (* (ldb (byte 8 16) color) a) 127) 255) 16)
-                        (ash (floor (+ (* (ldb (byte 8 8) bg) na) (* (ldb (byte 8 8) color) a) 127) 255) 8)
-                        (floor (+ (* (ldb (byte 8 0) bg) na) (* (ldb (byte 8 0) color) a) 127) 255)))))))
+                (logior (ash (%sc-div255 (+ (* (ldb (byte 8 16) bg) na) (* (ldb (byte 8 16) color) a) 127)) 16)
+                        (ash (%sc-div255 (+ (* (ldb (byte 8 8) bg) na) (* (ldb (byte 8 8) color) a) 127)) 8)
+                        (%sc-div255 (+ (* (ldb (byte 8 0) bg) na) (* (ldb (byte 8 0) color) a) 127))))))))
 
 
 ;;; NOTHING HERE ALLOCATES A FRAME: points and edges are scratch fixnum vectors made with the window,
@@ -156,14 +164,40 @@
           (aref pts 6) (- ax ix) (aref pts 7) (- ay iy))
     (%sc-polygon fb pts 4 color (cdr scratch))))
 
+(defparameter +sc-atans+
+  (make-array 24 :element-type 'fixnum
+                 :initial-contents '(33554432 19808338 10466182 5312797 2666708 1334654 667490 333765
+                                     166885 83443 41722 20861 10430 5215 2608 1304 652 326 163 81 41
+                                     20 10 5))
+  "atan(2^-i) for CORDIC, in units of which a right angle is 2^26.")
+
 (defun %sc-dir (num den)
-  "(values SN CS): the sine and cosine of the angle NUM/DEN of a turn, times 65536.  Typed
-   doubles, so on modus the two results of SIN and COS are the only boxes."
+  "(values SN CS): the sine and cosine of the angle NUM/DEN of a turn, times 65536, rounded.  In
+   fixnums, by CORDIC: no float at all, so nothing boxes, and on a machine with no FPU (a Psion's
+   ARM710T, a 68LC040) no soft-float SIN -- which was 75% of every frame there.  The angle goes to
+   2^20 steps a turn, the quarter it is in is taken off, and 24 rotations in a 2^24 scale leave
+   the pair within 1 of SBCL's (ROUND (* 65536 (SIN A))) over every 1/60, 1/720 and a seventh of
+   the 1/1000000 turns.  Every intermediate fits 30 bits but NUM * 2^20 for a sweep."
   (declare (fixnum num den))
-  (let* ((a (* (float num 1d0) (/ 6.283185307179586d0 (float den 1d0))))
-         (s (sin a)) (c (cos a)))
-    (declare (double-float a s c))
-    (values (the fixnum (round (* 65536d0 s))) (the fixnum (round (* 65536d0 c))))))
+  (let* ((a (mod (floor (* num 1048576) den) 1048576))
+         (q (ash a -18))
+         (z (ash (logand a 262143) 8))                  ; a right angle = 2^26
+         (x 10188014) (y 0)                             ; the CORDIC gain's inverse, 2^24 scale
+         (atans +sc-atans+))
+    (declare (fixnum a q z x y) (type (simple-array fixnum (24)) atans))
+    (dotimes (i 24)
+      (let ((dx (ash y (- i))) (dy (ash x (- i))) (dz (aref atans i)))
+        (declare (fixnum dx dy dz))
+        (if (>= z 0)
+            (setf x (- x dx) y (+ y dy) z (- z dz))
+            (setf x (+ x dx) y (- y dy) z (+ z dz)))))
+    (let ((s (ash (+ y 128) -8)) (c (ash (+ x 128) -8)))
+      (declare (fixnum s c))
+      (case q
+        (0 (values s c))
+        (1 (values c (- s)))
+        (2 (values (- s) (- c)))
+        (t (values (- c) s))))))
 
 (defparameter *station-clock-bg* #x10141a)
 
