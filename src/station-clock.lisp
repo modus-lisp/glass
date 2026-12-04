@@ -27,7 +27,7 @@
 
 (defun %sc-blend (px i color a)
   "Pixel I of PX, COLOR over it at coverage A (0-255)."
-  (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum i a color))
+  (declare (optimize (speed 3) (safety 0)) (type (simple-array (unsigned-byte 32) (*)) px) (fixnum i a color))
   (if (>= a 255)
       (setf (aref px i) color)
       (when (> a 0)
@@ -39,6 +39,9 @@
                         (%sc-div255 (+ (* (ldb (byte 8 0) bg) na) (* (ldb (byte 8 0) color) a) 127))))))))
 
 
+;;; The pixel loops (%SC-POLYGON, %SC-DISC, %SC-BLEND) are (SAFETY 0): every index is clipped to the
+;;; framebuffer and every quantity is a declared fixnum, so the checks only cost -- on modus an
+;;; overflow path at each add and index (a Psion: half of a frame).
 ;;; NOTHING HERE ALLOCATES A FRAME: points and edges are scratch fixnum vectors made with the window,
 ;;; and only FLOOR divides (modus's CEILING and ISQRT allocate on fixnums; FLOOR does not).  A clock
 ;;; that made 100 KB of garbage a frame brought the desk's collector round every few seconds.
@@ -71,7 +74,7 @@
   "Fill the convex polygon of the N points in PTS (X Y ..., 1/16 pixels) with COLOR, anti-aliased.
    EV is scratch for its edges, 3N fixnums.  (values X0 Y0 X1 Y1): the pixels it may have touched,
    inclusive, clipped to FB."
-  (declare (type (simple-array fixnum (*)) pts ev) (fixnum n color))
+  (declare (optimize (speed 3) (safety 0)) (type (simple-array fixnum (*)) pts ev) (fixnum n color))
   (let ((cx 0) (cy 0)
         (minx most-positive-fixnum) (maxx most-negative-fixnum)
         (miny most-positive-fixnum) (maxy most-negative-fixnum))
@@ -177,7 +180,7 @@
   "Fill the disc of radius R at (CX,CY), all in 1/16 pixels, with COLOR, anti-aliased: the fringe's
    distance from the rim taken from the squared distance, (D^2 - R^2) / 2R, with no root a pixel.
    (values X0 Y0 X1 Y1): the pixels it may have touched, inclusive, clipped to FB."
-  (declare (fixnum cx cy r color))
+  (declare (optimize (speed 3) (safety 0)) (fixnum cx cy r color))
   (let* ((w (glass:fb-width fb)) (h (glass:fb-height fb)) (px (glass:fb-pixels fb))
          (r1 (+ r +sc-sub+)) (rin (max 0 (- r 8)))
          (in2 (* rin rin)) (out2 (* (+ r 8) (+ r 8))) (r2 (* r r)) (2r (max 1 (* 2 r)))
