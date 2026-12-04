@@ -62,9 +62,10 @@
                 (setf x y))))))
 
 (defun make-sc-scratch ()
-  "Points (four, X Y each) and edges (four, NX NY C each) for one polygon at a time."
+  "Points (four, X Y each) and edges (four, NX NY C each, then six for each edge's row stepping) for
+   one polygon at a time."
   (cons (make-array 8 :element-type 'fixnum :initial-element 0)
-        (make-array 12 :element-type 'fixnum :initial-element 0)))
+        (make-array 36 :element-type 'fixnum :initial-element 0)))
 
 (defun %sc-polygon (fb pts n color ev)
   "Fill the convex polygon of the N points in PTS (X Y ..., 1/16 pixels) with COLOR, anti-aliased.
@@ -96,47 +97,80 @@
            (y0 (max 0 (1- (floor miny +sc-sub+)))) (y1 (min (1- h) (1+ (%sc-ceil maxy +sc-sub+))))
            (xl (max 0 (1- (floor minx +sc-sub+)))) (xr (min (1- w) (1+ (%sc-ceil maxx +sc-sub+)))))
       (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum w h y0 y1 xl xr))
-      (loop for y fixnum from y0 to y1 do
-        (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr))
-          (declare (fixnum py lo hi))
-          ;; the row's span: every edge's half-plane, widened by a pixel for the fringe
-          (dotimes (k n)
-            (let* ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
-                   (r (- (* (+ c +sc-sub+) +sc-one+) (* ny py))))
-              (declare (fixnum nx ny c r))
-              (cond ((> nx 0) (setf hi (min hi (floor (- (floor r nx) 8) +sc-sub+))))
-                    ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
-                    ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (floor r (- nx))) 8) +sc-sub+))))
-                    ((< r 0) (setf hi -1)))))
-          ;; the row's INTERIOR: pixels a full pixel inside every edge, which the blend would set
-          ;; to COLOR outright -- filled at once.  Conservative (NX*PX + NY*PY <= (C-8)*4096 for
-          ;; every edge, so the coverage below is 255 there), so the picture is unchanged.
-          (let ((ilo lo) (ihi hi))
-            (declare (fixnum ilo ihi))
+      ;; Each edge's two row quotients -- R = (C+16)*4096 - NY*PY for the span and Q = (C-8)*4096 -
+      ;; NY*PY for the interior, by |NX| -- step EXACTLY from row to row instead of dividing: PY grows
+      ;; by 16, so R and Q fall by D = 16*NY, and floor(R/A) falls by floor(D/A) or one more, as the
+      ;; remainder says.  A division a row an edge was a tenth of a frame on a CPU with no divide
+      ;; instruction (a Psion's ARM710T).  EV[12 + 6K ..]: R's quotient and remainder, Q's, D's.
+      (let ((py0 (+ (* y0 +sc-sub+) 8)))
+        (declare (fixnum py0))
+        (dotimes (k n)
+          (let ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
+                (b (+ 12 (* 6 k))))
+            (declare (fixnum nx ny c b))
+            (unless (zerop nx)
+              (let ((a (abs nx)))
+                (declare (fixnum a))
+                (multiple-value-bind (f m) (floor (- (* (+ c +sc-sub+) +sc-one+) (* ny py0)) a)
+                  (setf (aref ev b) f (aref ev (+ b 1)) m))
+                (multiple-value-bind (f m) (floor (- (* (- c 8) +sc-one+) (* ny py0)) a)
+                  (setf (aref ev (+ b 2)) f (aref ev (+ b 3)) m))
+                (multiple-value-bind (f m) (floor (* +sc-sub+ ny) a)
+                  (setf (aref ev (+ b 4)) f (aref ev (+ b 5)) m)))))))
+      (macrolet ((fringe (from to)
+                   `(loop for x fixnum from ,from to ,to do
+                      (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
+                        (declare (fixnum pxx dmax))
+                        (dotimes (k n)
+                          (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
+                                      (aref ev (+ 2 (* 3 k))))))
+                            (declare (fixnum d))
+                            (when (> d dmax) (setf dmax d))))
+                        (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))
+        (loop for y fixnum from y0 to y1 do
+          (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr) (ilo 0) (ihi 0))
+            (declare (fixnum py lo hi ilo ihi))
+            ;; the row's span (every edge's half-plane, widened by a pixel for the fringe), then its
+            ;; INTERIOR: pixels a full pixel inside every edge, which the blend would set to COLOR
+            ;; outright -- filled at once.  Conservative (NX*PX + NY*PY <= (C-8)*4096 for every edge,
+            ;; so the coverage is 255 there), so the picture is unchanged.
             (dotimes (k n)
-              (let* ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
-                     (q (- (* (- c 8) +sc-one+) (* ny py))))
-                (declare (fixnum nx ny c q))
-                (cond ((> nx 0) (setf ihi (min ihi (floor (- (floor q nx) 8) +sc-sub+))))
-                      ((< nx 0) (setf ilo (max ilo (%sc-ceil (- (- (floor q (- nx))) 8) +sc-sub+))))
-                      ((< q 0) (setf ihi -1)))))
-            (flet ((fringe (from to)
-                     (declare (fixnum from to))
-                     (loop for x fixnum from from to to do
-                       (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
-                         (declare (fixnum pxx dmax))
-                         (dotimes (k n)
-                           (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
-                                       (aref ev (+ 2 (* 3 k))))))
-                             (declare (fixnum d))
-                             (when (> d dmax) (setf dmax d))))
-                         (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))
-              (if (> ilo ihi)
-                  (fringe lo hi)
-                  (progn
-                    (fringe lo (1- ilo))
-                    (fill px color :start (+ ilo (* y w)) :end (+ ihi 1 (* y w)))
-                    (fringe (1+ ihi) hi)))))))
+              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
+                (declare (fixnum nx b))
+                (cond ((> nx 0) (setf hi (min hi (floor (- (aref ev b) 8) +sc-sub+))))
+                      ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
+                      ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (aref ev b)) 8) +sc-sub+))))
+                      ((< (- (* (+ (aref ev (+ 2 (* 3 k))) +sc-sub+) +sc-one+) (* (aref ev (+ 1 (* 3 k))) py)) 0)
+                       (setf hi -1)))))
+            (setf ilo lo ihi hi)
+            (dotimes (k n)
+              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
+                (declare (fixnum nx b))
+                (cond ((> nx 0) (setf ihi (min ihi (floor (- (aref ev (+ b 2)) 8) +sc-sub+))))
+                      ((< nx 0) (setf ilo (max ilo (%sc-ceil (- (- (aref ev (+ b 2))) 8) +sc-sub+))))
+                      ((< (- (* (- (aref ev (+ 2 (* 3 k))) 8) +sc-one+) (* (aref ev (+ 1 (* 3 k))) py)) 0)
+                       (setf ihi -1)))))
+            (if (> ilo ihi)
+                (fringe lo hi)
+                (progn
+                  (fringe lo (1- ilo))
+                  (fill px color :start (+ ilo (* y w)) :end (+ ihi 1 (* y w)))
+                  (fringe (1+ ihi) hi)))
+            ;; the next row's quotients
+            (dotimes (k n)
+              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
+                (declare (fixnum nx b))
+                (unless (zerop nx)
+                  (let ((a (abs nx)) (dq (aref ev (+ b 4))) (dr (aref ev (+ b 5))))
+                    (declare (fixnum a dq dr))
+                    (let ((m (- (aref ev (+ b 1)) dr)) (f (- (aref ev b) dq)))
+                      (declare (fixnum m f))
+                      (when (< m 0) (setf m (+ m a) f (- f 1)))
+                      (setf (aref ev b) f (aref ev (+ b 1)) m))
+                    (let ((m (- (aref ev (+ b 3)) dr)) (f (- (aref ev (+ b 2)) dq)))
+                      (declare (fixnum m f))
+                      (when (< m 0) (setf m (+ m a) f (- f 1)))
+                      (setf (aref ev (+ b 2)) f (aref ev (+ b 3)) m)))))))))
       (values xl y0 xr y1))))
 
 (defun %sc-disc (fb cx cy r color)
@@ -195,15 +229,25 @@
                                      20 10 5))
   "atan(2^-i) for CORDIC, in units of which a right angle is 2^26.")
 
+(defun %sc-turn-20 (num den)
+  "(FLOOR (* NUM 2^20) DEN) for 0 <= NUM, 0 < DEN < 2^20, by long division in 9, 9 and 2 bits, so
+   nothing passes 2^29: (* NUM 2^20) for a sweep's millionths is a bignum on a 30-bit image."
+  (declare (fixnum num den))
+  (if (>= den 1048576)
+      (floor (* num 1048576) den)
+      (multiple-value-bind (q1 r1) (floor (* num 512) den)
+        (multiple-value-bind (q2 r2) (floor (* r1 512) den)
+          (+ (ash q1 11) (ash q2 2) (floor (* r2 4) den))))))
+
 (defun %sc-dir (num den)
   "(values SN CS): the sine and cosine of the angle NUM/DEN of a turn, times 65536, rounded.  In
    fixnums, by CORDIC: no float at all, so nothing boxes, and on a machine with no FPU (a Psion's
    ARM710T, a 68LC040) no soft-float SIN -- which was 75% of every frame there.  The angle goes to
    2^20 steps a turn, the quarter it is in is taken off, and 24 rotations in a 2^24 scale leave
    the pair within 1 of SBCL's (ROUND (* 65536 (SIN A))) over every 1/60, 1/720 and a seventh of
-   the 1/1000000 turns.  Every intermediate fits 30 bits but NUM * 2^20 for a sweep."
+   the 1/1000000 turns.  Every intermediate fits 30 bits."
   (declare (fixnum num den))
-  (let* ((a (mod (floor (* num 1048576) den) 1048576))
+  (let* ((a (mod (%sc-turn-20 num den) 1048576))
          (q (ash a -18))
          (z (ash (logand a 262143) 8))                  ; a right angle = 2^26
          (x 10188014) (y 0)                             ; the CORDIC gain's inverse, 2^24 scale
@@ -283,7 +327,8 @@
          (now (%sc-wall-clock))
          (rr 0) (geo nil)
          (shown-sweep -1) (shown-m -1) (shown-h -1)
-         (shown-boxes :full))                ; where the hands are in FB, or :FULL: all of it to draw
+         (shown-boxes :full)                 ; where the hands are in FB, or :FULL: all of it to draw
+         (decoded-ut nil) (ds 0) (dm 0) (dh 0))
     (labels ((layout ()
                ;; the hands' lengths and widths in 1/16 pixels, once a size
                (setf rr (%sc-draw-face face)
@@ -298,11 +343,16 @@
               ;; DIRTY-P: every frame the hands are somewhere new
               (lambda ()
                 (multiple-value-bind (ut us) (funcall now)
-                  (multiple-value-bind (s m h) (if zone (decode-universal-time ut zone) (decode-universal-time ut))
+                  ;; DECODE-UNIVERSAL-TIME once a second, not a frame: UT is a bignum on a 30-bit
+                  ;; image, and decoding it was most of a frame's arithmetic there
+                  (unless (eql ut decoded-ut)
+                    (multiple-value-setq (ds dm dh) (if zone (decode-universal-time ut zone) (decode-universal-time ut)))
+                    (setf decoded-ut ut))
+                  (let ((s ds) (m dm) (h dh))
                     (let* ((sec-us (+ (* s 1000000) us))
                            ;; the sweep, millionths of a turn: round in 58.5 s, then at rest at twelve
-                           ;; for the minute's turn
-                           (sweep (if (< sec-us 58500000) (floor (* sec-us 1000000) 58500000) 0)))
+                           ;; for the minute's turn -- 10^6 / 58500000 is 2/117, so in fixnums
+                           (sweep (if (< sec-us 58500000) (floor (* sec-us 2) 117) 0)))
                       (declare (fixnum sec-us sweep))
                       (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
                         (setf shown-sweep sweep shown-m m shown-h h)
