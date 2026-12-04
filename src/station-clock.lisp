@@ -125,7 +125,8 @@
                       (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
                         (declare (fixnum pxx dmax))
                         (dotimes (k n)
-                          (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
+                          ;; (FLOOR x +SC-ONE+) as the shift it is: one value, not two
+                          (let ((d (- (ash (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) -12)
                                       (aref ev (+ 2 (* 3 k))))))
                             (declare (fixnum d))
                             (when (> d dmax) (setf dmax d))))
@@ -157,7 +158,12 @@
                 (fringe lo hi)
                 (progn
                   (fringe lo (1- ilo))
-                  (fill px color :start (+ ilo (* y w)) :end (+ ihi 1 (* y w)))
+                  (let ((a (+ ilo (* y w))) (e (+ ihi 1 (* y w))))
+                    (declare (fixnum a e))
+                    ;; a short span by hand: FILL's argument checks cost more than a few pixels
+                    (if (< (- e a) 256)
+                        (loop for i fixnum from a below e do (setf (aref px i) color))
+                        (fill px color :start a :end e)))
                   (fringe (1+ ihi) hi)))
             ;; the next row's quotients
             (dotimes (k n)
@@ -311,13 +317,19 @@
             (values ut 0))))))
 
 (defun %sc-restore (fb face box)
-  "FACE's pixels over FB's inside BOX (x0 y0 x1 y1, inclusive), a row at a time."
-  (let ((w (glass:fb-width fb)) (dst (glass:fb-pixels fb)) (src (glass:fb-pixels face)))
-    (declare (fixnum w))
+  "FACE's pixels over FB's inside BOX (x0 y0 x1 y1, inclusive), a row at a time.  A short row by
+   hand: REPLACE's checks of its arguments cost more than a second hand's row of pixels (on modus,
+   ~2000 instructions a call)."
+  (let ((w (glass:fb-width fb)) (dst (glass:fb-pixels fb)) (src (glass:fb-pixels face))
+        (n (+ (- (third box) (first box)) 1)))
+    (declare (fixnum w n) (type (simple-array (unsigned-byte 32) (*)) dst src)
+             (optimize (speed 3) (safety 0)))
     (loop for y fixnum from (second box) to (fourth box)
           do (let ((a (+ (* y w) (first box))))
                (declare (fixnum a))
-               (replace dst src :start1 a :end1 (+ a (- (third box) (first box)) 1) :start2 a)))))
+               (if (< n 256)
+                   (loop for i fixnum from a below (+ a n) do (setf (aref dst i) (aref src i)))
+                   (replace dst src :start1 a :end1 (+ a n) :start2 a))))))
 
 (defun station-clock-app (fb &key zone damage)
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
