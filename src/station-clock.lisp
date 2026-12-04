@@ -108,15 +108,35 @@
                     ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
                     ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (floor r (- nx))) 8) +sc-sub+))))
                     ((< r 0) (setf hi -1)))))
-          (loop for x fixnum from lo to hi do
-            (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
-              (declare (fixnum pxx dmax))
-              (dotimes (k n)
-                (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
-                            (aref ev (+ 2 (* 3 k))))))
-                  (declare (fixnum d))
-                  (when (> d dmax) (setf dmax d))))
-              (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))
+          ;; the row's INTERIOR: pixels a full pixel inside every edge, which the blend would set
+          ;; to COLOR outright -- filled at once.  Conservative (NX*PX + NY*PY <= (C-8)*4096 for
+          ;; every edge, so the coverage below is 255 there), so the picture is unchanged.
+          (let ((ilo lo) (ihi hi))
+            (declare (fixnum ilo ihi))
+            (dotimes (k n)
+              (let* ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
+                     (q (- (* (- c 8) +sc-one+) (* ny py))))
+                (declare (fixnum nx ny c q))
+                (cond ((> nx 0) (setf ihi (min ihi (floor (- (floor q nx) 8) +sc-sub+))))
+                      ((< nx 0) (setf ilo (max ilo (%sc-ceil (- (- (floor q (- nx))) 8) +sc-sub+))))
+                      ((< q 0) (setf ihi -1)))))
+            (flet ((fringe (from to)
+                     (declare (fixnum from to))
+                     (loop for x fixnum from from to to do
+                       (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
+                         (declare (fixnum pxx dmax))
+                         (dotimes (k n)
+                           (let ((d (- (floor (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) +sc-one+)
+                                       (aref ev (+ 2 (* 3 k))))))
+                             (declare (fixnum d))
+                             (when (> d dmax) (setf dmax d))))
+                         (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))
+              (if (> ilo ihi)
+                  (fringe lo hi)
+                  (progn
+                    (fringe lo (1- ilo))
+                    (fill px color :start (+ ilo (* y w)) :end (+ ihi 1 (* y w)))
+                    (fringe (1+ ihi) hi)))))))
       (values xl y0 xr y1))))
 
 (defun %sc-disc (fb cx cy r color)
