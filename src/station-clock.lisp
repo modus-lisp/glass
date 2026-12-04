@@ -100,86 +100,107 @@
            (y0 (max 0 (1- (floor miny +sc-sub+)))) (y1 (min (1- h) (1+ (%sc-ceil maxy +sc-sub+))))
            (xl (max 0 (1- (floor minx +sc-sub+)))) (xr (min (1- w) (1+ (%sc-ceil maxx +sc-sub+)))))
       (declare (type (simple-array (unsigned-byte 32) (*)) px) (fixnum w h y0 y1 xl xr))
+      ;; FOUR EDGES, UNROLLED (the hands are bars).  With K a loop variable every (AREF EV (* 3 K))
+      ;; was a checked multiply, every sum a checked add -- ~150 instructions an edge a pixel on
+      ;; modus's ARM; with literal indices each is one load.  EV[12 + 6K ..]: edge K's row stepping.
       ;; Each edge's two row quotients -- R = (C+16)*4096 - NY*PY for the span and Q = (C-8)*4096 -
       ;; NY*PY for the interior, by |NX| -- step EXACTLY from row to row instead of dividing: PY grows
       ;; by 16, so R and Q fall by D = 16*NY, and floor(R/A) falls by floor(D/A) or one more, as the
       ;; remainder says.  A division a row an edge was a tenth of a frame on a CPU with no divide
-      ;; instruction (a Psion's ARM710T).  EV[12 + 6K ..]: R's quotient and remainder, Q's, D's.
-      (let ((py0 (+ (* y0 +sc-sub+) 8)))
-        (declare (fixnum py0))
-        (dotimes (k n)
-          (let ((nx (aref ev (* 3 k))) (ny (aref ev (+ 1 (* 3 k)))) (c (aref ev (+ 2 (* 3 k))))
-                (b (+ 12 (* 6 k))))
-            (declare (fixnum nx ny c b))
-            (unless (zerop nx)
-              (let ((a (abs nx)))
-                (declare (fixnum a))
-                (multiple-value-bind (f m) (floor (- (* (+ c +sc-sub+) +sc-one+) (* ny py0)) a)
-                  (setf (aref ev b) f (aref ev (+ b 1)) m))
-                (multiple-value-bind (f m) (floor (- (* (- c 8) +sc-one+) (* ny py0)) a)
-                  (setf (aref ev (+ b 2)) f (aref ev (+ b 3)) m))
-                (multiple-value-bind (f m) (floor (* +sc-sub+ ny) a)
-                  (setf (aref ev (+ b 4)) f (aref ev (+ b 5)) m)))))))
-      (macrolet ((fringe (from to)
-                   `(loop for x fixnum from ,from to ,to do
-                      (let ((pxx (+ (* x +sc-sub+) 8)) (dmax most-negative-fixnum))
-                        (declare (fixnum pxx dmax))
-                        (dotimes (k n)
-                          ;; (FLOOR x +SC-ONE+) as the shift it is: one value, not two
-                          (let ((d (- (ash (+ (* (aref ev (* 3 k)) pxx) (* (aref ev (+ 1 (* 3 k))) py)) -12)
-                                      (aref ev (+ 2 (* 3 k))))))
-                            (declare (fixnum d))
-                            (when (> d dmax) (setf dmax d))))
-                        (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16))))))))
-        (loop for y fixnum from y0 to y1 do
-          (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr) (ilo 0) (ihi 0))
-            (declare (fixnum py lo hi ilo ihi))
-            ;; the row's span (every edge's half-plane, widened by a pixel for the fringe), then its
-            ;; INTERIOR: pixels a full pixel inside every edge, which the blend would set to COLOR
-            ;; outright -- filled at once.  Conservative (NX*PX + NY*PY <= (C-8)*4096 for every edge,
-            ;; so the coverage is 255 there), so the picture is unchanged.
-            (dotimes (k n)
-              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
-                (declare (fixnum nx b))
-                (cond ((> nx 0) (setf hi (min hi (floor (- (aref ev b) 8) +sc-sub+))))
-                      ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
-                      ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (aref ev b)) 8) +sc-sub+))))
-                      ((< (- (* (+ (aref ev (+ 2 (* 3 k))) +sc-sub+) +sc-one+) (* (aref ev (+ 1 (* 3 k))) py)) 0)
-                       (setf hi -1)))))
-            (setf ilo lo ihi hi)
-            (dotimes (k n)
-              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
-                (declare (fixnum nx b))
-                (cond ((> nx 0) (setf ihi (min ihi (floor (- (aref ev (+ b 2)) 8) +sc-sub+))))
-                      ((< nx 0) (setf ilo (max ilo (%sc-ceil (- (- (aref ev (+ b 2))) 8) +sc-sub+))))
-                      ((< (- (* (- (aref ev (+ 2 (* 3 k))) 8) +sc-one+) (* (aref ev (+ 1 (* 3 k))) py)) 0)
-                       (setf ihi -1)))))
-            (if (> ilo ihi)
-                (fringe lo hi)
-                (progn
-                  (fringe lo (1- ilo))
-                  (let ((a (+ ilo (* y w))) (e (+ ihi 1 (* y w))))
-                    (declare (fixnum a e))
-                    ;; a short span by hand: FILL's argument checks cost more than a few pixels
-                    (if (< (- e a) 256)
-                        (loop for i fixnum from a below e do (setf (aref px i) color))
-                        (fill px color :start a :end e)))
-                  (fringe (1+ ihi) hi)))
-            ;; the next row's quotients
-            (dotimes (k n)
-              (let ((nx (aref ev (* 3 k))) (b (+ 12 (* 6 k))))
-                (declare (fixnum nx b))
-                (unless (zerop nx)
-                  (let ((a (abs nx)) (dq (aref ev (+ b 4))) (dr (aref ev (+ b 5))))
-                    (declare (fixnum a dq dr))
-                    (let ((m (- (aref ev (+ b 1)) dr)) (f (- (aref ev b) dq)))
-                      (declare (fixnum m f))
-                      (when (< m 0) (setf m (+ m a) f (- f 1)))
-                      (setf (aref ev b) f (aref ev (+ b 1)) m))
-                    (let ((m (- (aref ev (+ b 3)) dr)) (f (- (aref ev (+ b 2)) dq)))
-                      (declare (fixnum m f))
-                      (when (< m 0) (setf m (+ m a) f (- f 1)))
-                      (setf (aref ev (+ b 2)) f (aref ev (+ b 3)) m)))))))))
+      ;; instruction (a Psion's ARM710T).
+      (unless (= n 4) (error "%SC-POLYGON: ~D points; it fills quadrilaterals" n))
+      (macrolet ((each-edge (&body body)
+                   ;; BODY four times, K a literal 0..3 in each copy
+                   `(progn ,@(loop for kk below 4
+                                   collect `(symbol-macrolet ((k ,kk)) ,@body))))
+                 (ev-nx () `(aref ev (* 3 k)))
+                 (ev-ny () `(aref ev (+ 1 (* 3 k))))
+                 (ev-c () `(aref ev (+ 2 (* 3 k))))
+                 (ev-st (i) `(aref ev (+ 12 (* 6 k) ,i))))
+        (let ((py0 (+ (* y0 +sc-sub+) 8)))
+          (declare (fixnum py0))
+          (each-edge
+            (let ((nx (ev-nx)) (ny (ev-ny)) (c (ev-c)))
+              (declare (fixnum nx ny c))
+              (unless (zerop nx)
+                (let ((a (abs nx)))
+                  (declare (fixnum a))
+                  (multiple-value-bind (f m) (floor (- (* (+ c +sc-sub+) +sc-one+) (* ny py0)) a)
+                    (setf (ev-st 0) f (ev-st 1) m))
+                  (multiple-value-bind (f m) (floor (- (* (- c 8) +sc-one+) (* ny py0)) a)
+                    (setf (ev-st 2) f (ev-st 3) m))
+                  (multiple-value-bind (f m) (floor (* +sc-sub+ ny) a)
+                    (setf (ev-st 4) f (ev-st 5) m)))))))
+        (macrolet ((fringe (from to)
+                     ;; each edge's NX*PX + NY*PY steps by 16*NX a pixel (a trusted add at SAFETY 0),
+                     ;; and (ASH S -12) - C is the pixel's distance outside the edge, as ever
+                     `(let* ((pxx (+ (* ,from +sc-sub+) 8))
+                             (s0 (+ (* (aref ev 0) pxx) (* (aref ev 1) py)))
+                             (s1 (+ (* (aref ev 3) pxx) (* (aref ev 4) py)))
+                             (s2 (+ (* (aref ev 6) pxx) (* (aref ev 7) py)))
+                             (s3 (+ (* (aref ev 9) pxx) (* (aref ev 10) py)))
+                             (t0 (* (aref ev 0) +sc-sub+)) (t1 (* (aref ev 3) +sc-sub+))
+                             (t2 (* (aref ev 6) +sc-sub+)) (t3 (* (aref ev 9) +sc-sub+))
+                             (c0 (aref ev 2)) (c1 (aref ev 5)) (c2 (aref ev 8)) (c3 (aref ev 11)))
+                        (declare (type (signed-byte 28) s0 s1 s2 s3)
+                                 (type (signed-byte 20) t0 t1 t2 t3 c0 c1 c2 c3) (fixnum pxx))
+                        (loop for x fixnum from ,from to ,to do
+                          (let ((dmax (- (ash s0 -12) c0)) (d (- (ash s1 -12) c1)))
+                            (declare (type (signed-byte 21) dmax d))
+                            (when (> d dmax) (setq dmax d))
+                            (setq d (- (ash s2 -12) c2)) (when (> d dmax) (setq dmax d))
+                            (setq d (- (ash s3 -12) c3)) (when (> d dmax) (setq dmax d))
+                            (%sc-blend px (+ x (* y w)) color (max 0 (min 255 (* (- 8 dmax) 16)))))
+                          (setq s0 (+ s0 t0) s1 (+ s1 t1) s2 (+ s2 t2) s3 (+ s3 t3))))))
+          (loop for y fixnum from y0 to y1 do
+            (let ((py (+ (* y +sc-sub+) 8)) (lo xl) (hi xr) (ilo 0) (ihi 0))
+              (declare (fixnum py lo hi ilo ihi))
+              ;; the row's span (every edge's half-plane, widened by a pixel for the fringe), then its
+              ;; INTERIOR: pixels a full pixel inside every edge, which the blend would set to COLOR
+              ;; outright -- filled at once.  Conservative (NX*PX + NY*PY <= (C-8)*4096 for every edge,
+              ;; so the coverage is 255 there), so the picture is unchanged.
+              (each-edge
+                (let ((nx (ev-nx)))
+                  (declare (fixnum nx))
+                  (cond ((> nx 0) (setf hi (min hi (ash (- (ev-st 0) 8) -4))))
+                        ;; R/NX rounded up, NX negative: -(R/-NX) rounded down
+                        ((< nx 0) (setf lo (max lo (%sc-ceil (- (- (ev-st 0)) 8) +sc-sub+))))
+                        ((< (- (* (+ (ev-c) +sc-sub+) +sc-one+) (* (ev-ny) py)) 0)
+                         (setf hi -1)))))
+              (setf ilo lo ihi hi)
+              (each-edge
+                (let ((nx (ev-nx)))
+                  (declare (fixnum nx))
+                  (cond ((> nx 0) (setf ihi (min ihi (ash (- (ev-st 2) 8) -4))))
+                        ((< nx 0) (setf ilo (max ilo (%sc-ceil (- (- (ev-st 2)) 8) +sc-sub+))))
+                        ((< (- (* (- (ev-c) 8) +sc-one+) (* (ev-ny) py)) 0)
+                         (setf ihi -1)))))
+              (if (> ilo ihi)
+                  (fringe lo hi)
+                  (progn
+                    (fringe lo (1- ilo))
+                    (let ((a (+ ilo (* y w))) (e (+ ihi 1 (* y w))))
+                      (declare (fixnum a e))
+                      ;; a short span by hand: FILL's argument checks cost more than a few pixels
+                      (if (< (- e a) 256)
+                          (loop for i fixnum from a below e do (setf (aref px i) color))
+                          (fill px color :start a :end e)))
+                    (fringe (1+ ihi) hi)))
+              ;; the next row's quotients
+              (each-edge
+                (let ((nx (ev-nx)))
+                  (declare (fixnum nx))
+                  (unless (zerop nx)
+                    (let ((a (abs nx)) (dq (ev-st 4)) (dr (ev-st 5)))
+                      (declare (fixnum a dq dr))
+                      (let ((m (- (ev-st 1) dr)) (f (- (ev-st 0) dq)))
+                        (declare (fixnum m f))
+                        (when (< m 0) (setf m (+ m a) f (- f 1)))
+                        (setf (ev-st 0) f (ev-st 1) m))
+                      (let ((m (- (ev-st 3) dr)) (f (- (ev-st 2) dq)))
+                        (declare (fixnum m f))
+                        (when (< m 0) (setf m (+ m a) f (- f 1)))
+                        (setf (ev-st 2) f (ev-st 3) m))))))))))
       (values xl y0 xr y1))))
 
 (defun %sc-disc (fb cx cy r color)
