@@ -322,15 +322,19 @@
 (defun station-clock-app (fb &key zone damage)
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own.
-   DAMAGE, if given, is called (X0 Y0 X1 Y1), inclusive pixels, for each region a frame changed:
-   the dial is put back only where the hands were (a box a hand) and the hands drawn again, so a
-   host that copies FB somewhere slow -- a Psion's 4-bit LCD -- copies those boxes, not the face."
+   DAMAGE, if given, is called (X0 Y0 X1 Y1), inclusive pixels, for each region a frame changed, so
+   a host that copies FB somewhere slow -- a Psion's 4-bit LCD -- copies those boxes, not the face.
+   The hour and minute hands are drawn into BASE (the dial and them) once a minute; a frame puts
+   BASE back where the second hand was and draws only the second hand, its disc and the hub --
+   the order they always went on in, so the picture is the same."
   (let* ((face (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*))
          (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
          (rr 0) (geo nil)
          (shown-sweep -1) (shown-m -1) (shown-h -1)
-         (shown-boxes :full)                 ; where the hands are in FB, or :FULL: all of it to draw
+         (base (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*))
+         (base-m -1) (base-h -1) (base-boxes '())  ; the hour and minute hands BASE holds, and where
+         (shown-boxes :full)                 ; where the second hand is in FB, or :FULL: all to draw
          (decoded-ut nil) (ds 0) (dm 0) (dh 0))
     (labels ((layout ()
                ;; the hands' lengths and widths in 1/16 pixels, once a size
@@ -359,29 +363,36 @@
                       (declare (fixnum sec-us sweep))
                       (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
                         (setf shown-sweep sweep shown-m m shown-h h)
-                        ;; the dial back where the hands were: everywhere, the first time
-                        (if (eq shown-boxes :full)
-                            (replace (glass:fb-pixels fb) (glass:fb-pixels face))
-                            (dolist (b shown-boxes) (%sc-restore fb face b)))
                         (let ((cx (* (glass:fb-width fb) 8)) (cy (* (glass:fb-height fb) 8)) (g geo) (red #xd01010)
-                              (boxes '()))
+                              (full (eq shown-boxes :full)) (refresh '()) (boxes '()))
                           (declare (type (simple-array fixnum (*)) g))
                           (macrolet ((box (form)
                                        `(multiple-value-bind (x0 y0 x1 y1) ,form
                                           (when (and (<= x0 x1) (<= y0 y1)) (push (list x0 y0 x1 y1) boxes)))))
-                            (multiple-value-bind (sn cs) (%sc-dir (+ (* 60 (mod h 12)) m) 720)
-                              (box (%sc-bar fb cx cy sn cs (aref g 0) (aref g 1) (aref g 2) (aref g 3) #x111111 scratch)))
-                            (multiple-value-bind (sn cs) (%sc-dir m 60)
-                              (box (%sc-bar fb cx cy sn cs (aref g 4) (aref g 5) (aref g 6) (aref g 7) #x111111 scratch)))
+                            ;; the hour and minute hands into BASE when they moved (or the first time)
+                            (when (or full (/= m base-m) (/= h base-h))
+                              (if full
+                                  (replace (glass:fb-pixels base) (glass:fb-pixels face))
+                                  (dolist (b base-boxes) (%sc-restore base face b)))
+                              (multiple-value-bind (sn cs) (%sc-dir (+ (* 60 (mod h 12)) m) 720)
+                                (box (%sc-bar base cx cy sn cs (aref g 0) (aref g 1) (aref g 2) (aref g 3) #x111111 scratch)))
+                              (multiple-value-bind (sn cs) (%sc-dir m 60)
+                                (box (%sc-bar base cx cy sn cs (aref g 4) (aref g 5) (aref g 6) (aref g 7) #x111111 scratch)))
+                              (setf refresh (append base-boxes boxes) base-boxes boxes boxes '() base-m m base-h h))
+                            ;; FB: BASE back where the second hand was and where the others moved
+                            (if full
+                                (replace (glass:fb-pixels fb) (glass:fb-pixels base))
+                                (dolist (b (append refresh shown-boxes)) (%sc-restore fb base b)))
+                            ;; the second hand, its disc and the hub
                             (multiple-value-bind (sn cs) (%sc-dir sweep 1000000)
                               (box (%sc-bar fb cx cy sn cs (aref g 8) (aref g 9) (aref g 10) (aref g 11) red scratch))
                               (box (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
                                              (aref g 13) red)))
                             (box (%sc-disc fb cx cy (aref g 14) red)))
                           (when damage
-                            (if (eq shown-boxes :full)
+                            (if full
                                 (funcall damage 0 0 (1- (glass:fb-width fb)) (1- (glass:fb-height fb)))
-                                (dolist (b (append shown-boxes boxes)) (apply damage b))))
+                                (dolist (b (append refresh shown-boxes boxes)) (apply damage b))))
                           (setf shown-boxes boxes))
                         (glass:fb-touch fb)
                         t)))))
@@ -391,4 +402,5 @@
               (lambda (w h)
                 (glass:fb-resize fb w h *station-clock-bg*)
                 (glass:fb-resize face w h *station-clock-bg*)
+                (glass:fb-resize base w h *station-clock-bg*)
                 (layout))))))
