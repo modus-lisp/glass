@@ -306,14 +306,18 @@
          (cx (* w 8)) (cy (* h 8))
          (rr (floor (* (min w h) +sc-sub+ 47) 100))       ; the ring's radius: 94% of the half-size
          (scratch (make-sc-scratch)))
-    (flet ((of (k) (round (* rr k))))
+    ;; proportions in thousandths of the radius: integers, so no float -- on a machine with no FPU
+    ;; (a Nokia 105's ARM926, a Psion's ARM710T) each soft-float multiply and round of a literal
+    ;; cost a tenth of a second, and the marks' 240 of them most of the clock's start-up
+    (flet ((of (k) (round (* rr k) 1000)))
       (%sc-disc face cx cy rr #x3a3f47)
       (%sc-disc face cx cy (floor (* rr 95) 100) #xfafafa)
-      (dotimes (i 60)
-        (multiple-value-bind (sn cs) (%sc-dir i 60)
-          (if (zerop (mod i 5))
-              (%sc-bar face cx cy sn cs (of 0.69) (of 0.91) (of 0.075) (of 0.075) #x111111 scratch)
-              (%sc-bar face cx cy sn cs (of 0.85) (of 0.91) (of 0.026) (of 0.026) #x111111 scratch)))))
+      (let ((h0 (of 690)) (h1 (of 910)) (hw (of 75)) (m0 (of 850)) (m1 (of 910)) (mw (of 26)))
+        (dotimes (i 60)
+          (multiple-value-bind (sn cs) (%sc-dir i 60)
+            (if (zerop (mod i 5))
+                (%sc-bar face cx cy sn cs h0 h1 hw hw #x111111 scratch)
+                (%sc-bar face cx cy sn cs m0 m1 mw mw #x111111 scratch))))))
     rr))
 
 (defun %sc-wall-clock ()
@@ -372,11 +376,12 @@
     (labels ((layout ()
                ;; the hands' lengths and widths in 1/16 pixels, once a size
                (setf rr (%sc-draw-face face)
-                     geo (map '(simple-array fixnum (*)) (lambda (k) (round (* rr k)))
-                              '(-0.24 0.64 0.13 0.105      ; hour: from, to, wide at each end
-                                -0.24 0.9 0.105 0.08       ; minute
-                                -0.32 0.62 0.026 0.022     ; second
-                                0.62 0.105 0.03))          ; the second hand's disc: at, radius; the hub
+                     ;; thousandths of the radius, integers (see %SC-DRAW-FACE)
+                     geo (map '(simple-array fixnum (*)) (lambda (k) (round (* rr k) 1000))
+                              '(-240 640 130 105           ; hour: from, to, wide at each end
+                                -240 900 105 80            ; minute
+                                -320 620 26 22             ; second
+                                620 105 30))               ; the second hand's disc: at, radius; the hub
                      shown-sweep -1 shown-boxes :full)))
       (layout)
       (values nil nil
