@@ -356,15 +356,18 @@
                    (loop for i fixnum from a below (+ a n) do (setf (aref dst i) (aref src i)))
                    (replace dst src :start1 a :end1 (+ a n) :start2 a))))))
 
-(defun station-clock-app (fb &key zone damage)
+(defun station-clock-app (fb &key zone damage lean)
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own.
    DAMAGE, if given, is called (X0 Y0 X1 Y1), inclusive pixels, for each region a frame changed, so
    a host that copies FB somewhere slow -- a Psion's 4-bit LCD -- copies those boxes, not the face.
    The hour and minute hands are drawn into BASE (the dial and them) once a minute; a frame puts
    BASE back where the second hand was and draws only the second hand, its disc and the hub --
-   the order they always went on in, so the picture is the same."
-  (let* ((face (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*))
+   the order they always went on in, so the picture is the same.
+   LEAN: no FACE buffer (the dial alone, a third of the clock's memory) -- BASE gets the dial drawn
+   again where it would have been copied from FACE, once a minute; the same pixels, for a machine
+   whose heap is a few hundred KB (the Nokia 105 in 1-2 MB)."
+  (let* ((face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*)))
          (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
          (rr 0) (geo nil)
@@ -375,7 +378,7 @@
          (decoded-ut nil) (ds 0) (dm 0) (dh 0))
     (labels ((layout ()
                ;; the hands' lengths and widths in 1/16 pixels, once a size
-               (setf rr (%sc-draw-face face)
+               (setf rr (%sc-draw-face (or face base))
                      ;; thousandths of the radius, integers (see %SC-DRAW-FACE)
                      geo (map '(simple-array fixnum (*)) (lambda (k) (round (* rr k) 1000))
                               '(-240 640 130 105           ; hour: from, to, wide at each end
@@ -409,9 +412,9 @@
                                           (when (and (<= x0 x1) (<= y0 y1)) (push (list x0 y0 x1 y1) boxes)))))
                             ;; the hour and minute hands into BASE when they moved (or the first time)
                             (when (or full (/= m base-m) (/= h base-h))
-                              (if full
-                                  (replace (glass:fb-pixels base) (glass:fb-pixels face))
-                                  (dolist (b base-boxes) (%sc-restore base face b)))
+                              (cond ((null face) (%sc-draw-face base))   ; LEAN: the dial again
+                                    (full (replace (glass:fb-pixels base) (glass:fb-pixels face)))
+                                    (t (dolist (b base-boxes) (%sc-restore base face b))))
                               (multiple-value-bind (sn cs) (%sc-dir (+ (* 60 (mod h 12)) m) 720)
                                 (box (%sc-bar base cx cy sn cs (aref g 0) (aref g 1) (aref g 2) (aref g 3) #x111111 scratch)))
                               (multiple-value-bind (sn cs) (%sc-dir m 60)
@@ -439,6 +442,6 @@
               ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
               (lambda (w h)
                 (glass:fb-resize fb w h *station-clock-bg*)
-                (glass:fb-resize face w h *station-clock-bg*)
+                (when face (glass:fb-resize face w h *station-clock-bg*))
                 (glass:fb-resize base w h *station-clock-bg*)
                 (layout))))))
