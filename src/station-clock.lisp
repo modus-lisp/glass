@@ -356,7 +356,7 @@
                    (loop for i fixnum from a below (+ a n) do (setf (aref dst i) (aref src i)))
                    (replace dst src :start1 a :end1 (+ a n) :start2 a))))))
 
-(defun station-clock-app (fb &key zone damage lean)
+(defun station-clock-app (fb &key zone damage lean (second-hand t))
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own.
    DAMAGE, if given, is called (X0 Y0 X1 Y1), inclusive pixels, for each region a frame changed, so
@@ -366,7 +366,10 @@
    the order they always went on in, so the picture is the same.
    LEAN: no FACE buffer (the dial alone, a third of the clock's memory) -- BASE gets the dial drawn
    again where it would have been copied from FACE, once a minute; the same pixels, for a machine
-   whose heap is a few hundred KB (the Nokia 105 in 1-2 MB)."
+   whose heap is a few hundred KB (the Nokia 105 in 1-2 MB).
+   SECOND-HAND NIL: the hour and minute hands only, no red second hand, disc or hub -- the clock
+   changes once a minute, so DIRTY-P is true once a minute: for a screen where every frame
+   costs, an e-ink panel's refresh and its battery (the Kindle desks)."
   (let* ((face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*)))
          (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
@@ -400,7 +403,7 @@
                     (let* ((sec-us (+ (* s 1000000) us))
                            ;; the sweep, millionths of a turn: round in 58.5 s, then at rest at twelve
                            ;; for the minute's turn -- 10^6 / 58500000 is 2/117, so in fixnums
-                           (sweep (if (< sec-us 58500000) (floor (* sec-us 2) 117) 0)))
+                           (sweep (if (and second-hand (< sec-us 58500000)) (floor (* sec-us 2) 117) 0)))
                       (declare (fixnum sec-us sweep))
                       (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
                         (setf shown-sweep sweep shown-m m shown-h h)
@@ -425,11 +428,12 @@
                                 (replace (glass:fb-pixels fb) (glass:fb-pixels base))
                                 (dolist (b (append refresh shown-boxes)) (%sc-restore fb base b)))
                             ;; the second hand, its disc and the hub
-                            (multiple-value-bind (sn cs) (%sc-dir sweep 1000000)
-                              (box (%sc-bar fb cx cy sn cs (aref g 8) (aref g 9) (aref g 10) (aref g 11) red scratch))
-                              (box (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
-                                             (aref g 13) red)))
-                            (box (%sc-disc fb cx cy (aref g 14) red)))
+                            (when second-hand
+                              (multiple-value-bind (sn cs) (%sc-dir sweep 1000000)
+                                (box (%sc-bar fb cx cy sn cs (aref g 8) (aref g 9) (aref g 10) (aref g 11) red scratch))
+                                (box (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
+                                               (aref g 13) red)))
+                              (box (%sc-disc fb cx cy (aref g 14) red))))
                           (when damage
                             (if full
                                 (funcall damage 0 0 (1- (glass:fb-width fb)) (1- (glass:fb-height fb)))
