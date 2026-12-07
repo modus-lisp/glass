@@ -113,7 +113,9 @@
         (note "the shell echoes, runs, and sees its size"
               (until (lambda () (glass-term:terminal-poll tm)
                        (let ((text (glass-term:terminal-text tm)))
-                         (and (some (lambda (l) (search "echo sum=$((6*7))" l)) text)
+                         ;; the command as typed, across the rows it wrapped onto: the prompt is
+                         ;; the working directory, and a long one pushes the line past 60 columns
+                         (and (search "echo sum=$((6*7))" (apply #'concatenate 'string text))
                               (some (lambda (l) (string= l "sum=42")) text)
                               (some (lambda (l) (string= l "12 60")) text))))))
         ;; ctrl and arrows: Left into the line, type there, C-e to the end, type again
