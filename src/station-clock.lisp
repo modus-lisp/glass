@@ -1,5 +1,6 @@
-;;;; station-clock.lisp — a railway station clock: the second hand sweeps the dial in 58.5 s,
-;;;; waits at twelve, and the minute hand steps on as it sets off again.
+;;;; station-clock.lisp — a railway station clock: the second hand sweeps smoothly with the
+;;;; seconds to the 58.5 s mark, stops there, then runs fast through the last 1.5 s of the dial to
+;;;; reach twelve as the minute turns, and the minute hand steps on as it sets off again.
 ;;;;
 ;;;; Made to be watched at the display's own rate: it is dirty every frame the second hand moves,
 ;;;; so a 120 Hz desk redraws it 120 times a second, and any hitch in the desk's loop shows as a
@@ -356,6 +357,23 @@
                    (loop for i fixnum from a below (+ a n) do (setf (aref dst i) (aref src i)))
                    (replace dst src :start1 a :end1 (+ a n) :start2 a))))))
 
+;; THE SECOND HAND'S MINUTE, in microseconds: with the seconds to the 58.5 s mark, a stop there,
+;; then the last 1.5 s of the dial in the minute's last half second, eased in and out (smoothstep)
+(defconstant +sc-stop-at+ 58500000 "Where (and when) the second hand stops.")
+(defconstant +sc-go-at+ 59500000 "When it sets off for twelve, arriving as the minute turns.")
+
+(defun %sc-sweep (sec-us)
+  "The second hand's place in millionths of a turn, SEC-US microseconds into the minute.
+   Fixnums only: the products stay under 2^29 (a 30-bit image's fixnum)."
+  (declare (fixnum sec-us))
+  (cond ((< sec-us +sc-stop-at+) (floor sec-us 60))     ; 60 s a turn: 10^6 / 6*10^7
+        ((< sec-us +sc-go-at+) (floor +sc-stop-at+ 60))
+        (t (let* ((dash (- 60000000 +sc-go-at+))
+                  (tt (min 256 (floor (* (- sec-us +sc-go-at+) 256) dash)))     ; 256ths of the dash
+                  (e (floor (* tt tt (- 768 (* 2 tt))) 65536)))                 ; smoothstep, 256ths
+             (declare (fixnum dash tt e))
+             (+ (floor +sc-stop-at+ 60) (floor (* e (floor (- 60000000 +sc-stop-at+) 60)) 256))))))
+
 (defun station-clock-app (fb &key zone damage lean (second-hand t))
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own.
@@ -401,9 +419,7 @@
                     (setf decoded-ut ut))
                   (let ((s ds) (m dm) (h dh))
                     (let* ((sec-us (+ (* s 1000000) us))
-                           ;; the sweep, millionths of a turn: round in 58.5 s, then at rest at twelve
-                           ;; for the minute's turn -- 10^6 / 58500000 is 2/117, so in fixnums
-                           (sweep (if (and second-hand (< sec-us 58500000)) (floor (* sec-us 2) 117) 0)))
+                           (sweep (if second-hand (%sc-sweep sec-us) 0)))
                       (declare (fixnum sec-us sweep))
                       (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
                         (setf shown-sweep sweep shown-m m shown-h h)
