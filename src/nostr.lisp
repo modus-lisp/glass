@@ -2846,8 +2846,7 @@ still has the generic default, which would name nothing."
            (t
             (let ((url (login-link-url token)))
               (handler-case
-                  (progn
-                    (%bot-publish
+                  (if (%bot-publish
                      bot
                      (cl-nostr.nip59:build-giftwrap
                       (nostr-bot-keypair bot) pubkey
@@ -2857,9 +2856,16 @@ still has the generic default, which would name nothing."
                               (and (integerp killed) (plusp killed)
                                    "This replaces any earlier link I sent you.")))
                      (format nil "login link to ~a…" (subseq pubkey 0 8)))
-                    (format *error-output* "~&@@ link: DM'd to ~a…~%" (subseq pubkey 0 8))
-                    (finish-output *error-output*)
-                    url)
+                      ;; %BOT-PUBLISH's answer is the relays it was handed to: none connected is
+                      ;; NOT a DM, and saying `DM'd' then sent the owner looking for a message that
+                      ;; never left (the T420's first gateway boot).  NIL, so a caller can try again.
+                      (progn (format *error-output* "~&@@ link: DM'd to ~a…~%" (subseq pubkey 0 8))
+                             (finish-output *error-output*)
+                             url)
+                      (progn (format *error-output* "~&@@ link: NOT sent to ~a… (no relay connected)~%"
+                                     (subseq pubkey 0 8))
+                             (finish-output *error-output*)
+                             nil))
                 (serious-condition (e)
                   (format *error-output* "~&@@ link: could not send: ~a~%" e) nil))))))))))
 
