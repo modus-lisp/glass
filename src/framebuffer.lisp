@@ -144,7 +144,7 @@ would not have to visit every call site in the tree."
   ;; Guards the (width height pixels) triple against a RESIZE racing a reader.
   ;; Per-pixel content races are benign (a stale read is re-sent next update);
   ;; only the array swap needs protecting, so readers grab this only to snapshot.
-  (lock (%fb-make-lock "fb-pixels"))
+  (%lock nil)                                ; FB-LOCK: made on first use (see there)
   ;; Content version: a writer bumps it via FB-TOUCH so a reader (the RFB sender)
   ;; can cheaply tell "nothing changed since I last looked" and skip a full diff.
   (generation 0)
@@ -164,7 +164,30 @@ would not have to visit every call site in the tree."
   ;; framebuffer has TWO of these and both used to be called "framebuffer", so a cycle
   ;; between them read as "framebuffer waited for framebuffer" — true, unhelpful, and
   ;; ambiguous about whether the two were different framebuffers or the two locks of one.
-  (frame-lock (%fb-make-lock "fb-frame")))   ; guards the (damage copy frameno) triple
+  (%frame-lock nil))                    ; FB-FRAME-LOCK: guards the (damage copy frameno) triple
+
+;;; THE TWO LOCKS ARE MADE ON FIRST USE.  A framebuffer used to make both when it was made, and on
+;;; bare Modus a mutex is a 64-byte cell from a fixed arena that is never given back: every menu,
+;;; temporary buffer, closed window and resize leaked two, and the T420 desk ran out after ~4
+;;; hours (511 cells) -- each frame then failed in the Station Clock's draw.  Most framebuffers are
+;;; never locked: only one a sender reads or a compositor marks is.  One lock serialises the making,
+;;; so two threads racing to lock a fresh framebuffer get the same mutex.
+#+sb-thread (defvar *fb-lock-making* (%fb-make-lock "fb-lock-making"))
+(defun %fb-make-lock-now (fb frame-p)
+  #-sb-thread (declare (ignore fb frame-p))
+  #+sb-thread
+  (sb-thread:with-mutex (*fb-lock-making*)
+    (if frame-p
+        (or (fb-%frame-lock fb) (setf (fb-%frame-lock fb) (%share (%fb-make-lock "fb-frame"))))
+        (or (fb-%lock fb) (setf (fb-%lock fb) (%share (%fb-make-lock "fb-pixels"))))))
+  #-sb-thread nil)
+(declaim (inline fb-lock fb-frame-lock))
+(defun fb-lock (fb)
+  "FB's pixel lock (WITH-FB-LOCKED), made the first time it is asked for."
+  (or (fb-%lock fb) (%fb-make-lock-now fb nil)))
+(defun fb-frame-lock (fb)
+  "FB's frame-triple lock (FB-MARK-FRAME / FB-TAKE-FRAME), made the first time it is asked for."
+  (or (fb-%frame-lock fb) (%fb-make-lock-now fb t)))
 
 (defun fb-touch (fb)
   "Mark FB's contents as changed (bumps its generation).  Writers call this after
