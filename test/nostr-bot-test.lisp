@@ -141,7 +141,7 @@
 
 ;;; help
 (check "the client's `help' DM was accepted by the relay" (dm *client* "help"))
-(let ((r (drive *wait* (lambda () (reply-matching "Commands:")))))
+(let ((r (drive *wait* (lambda () (reply-matching "You can send me:")))))
   (check "the bot answered `help'" r (and r (subseq (car r) 0 (min 40 (length (car r))))))
   (check "  …from the box's key" (and r (equal (string-downcase (cdr r)) (glass:box-pubkey))))
   (check "  …with the allowlist's commands" (and r (search "devices" (car r)))))
