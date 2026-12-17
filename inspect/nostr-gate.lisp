@@ -1044,6 +1044,10 @@ wherever it matters, because the file is the half that survives a restart."
           (and (glass::%session-command-again-p "turn a" 999) (glass::%session-command-again-p "turn a" 1000)
                (not (glass::%session-command-again-p "turn a" 1001))
                (glass::%session-command-again-p "turn a" 1001)))
+      (ok "a message is answered once, by whichever bot"
+          (let ((glass::*answered* '()))
+            (and (not (glass::%answered-before-p "a")) (not (glass::%answered-before-p "b"))
+                 (glass::%answered-before-p "a") (<= (length glass::*answered*) 64))))
       (ok "  …and `link' is never held to that" (not (glass::%session-command-again-p "link" 5))))))
 
 (ok "the owner's revoke actually revokes"

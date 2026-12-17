@@ -2683,7 +2683,7 @@ log line, not a bot that stops listening."
                    (incf (svref counts +bot-ignored+))
                    (say "~(~a~) from ~a… is ~ds old — ignored (backlog replay)"
                         (or verb :unknown) (subseq sender 0 8) (- (unix-now) rumor-at)))
-                  (t (%bot-tell out (list :ask sender payload rumor-at))))))))
+                  (t (%bot-tell out (list :ask sender payload rumor-at id))))))))
       (serious-condition (e) (say "dm: ~a" e)))))
 
 (defun %bot-wrap (keypair sender reply rumor-at what out)
@@ -2720,6 +2720,16 @@ everything for the owner goes to OUT.  Ends on (:STOP)."
   "The time of the last of *SESSION-COMMANDS* done, and before any the time this program's first bot
 started.")
 
+(defvar *answered* '()
+  "The gift wraps the last commands came in, by id, newest first.")
+
+(defun %answered-before-p (id)
+  "Whether the command in gift wrap ID was answered already, by this bot or one before it in this
+program: a bot that starts anew is sent the last DMs again, and a second `link' would end the first
+one's.  Remembers ID.  On the owner."
+  (cond ((member id *answered* :test #'equal) t)
+        (t (setf *answered* (cons id (loop for x in *answered* repeat 63 collect x))) nil)))
+
 (defun %session-command-again-p (payload rumor-at)
   "Whether PAYLOAD is a session command that a relay is telling us of again, or out of order.  These
 change how the desktop is set up, and a bot that starts anew (access turned off and on at the desk)
@@ -2754,8 +2764,8 @@ is sent the last minutes' DMs once more: an `off' among them must not turn it of
   (case (first m)
     (:log (%bot-say bot "~a" (second m)))
     (:ask (when (nostr-bot-running bot)
-            (destructuring-bind (sender payload rumor-at) (rest m)
-              (handler-case (%bot-answer bot sender payload rumor-at)
+            (destructuring-bind (sender payload rumor-at id) (rest m)
+              (handler-case (unless (%answered-before-p id) (%bot-answer bot sender payload rumor-at))
                 (serious-condition (e) (%bot-say bot "command from ~a…: ~a" (subseq sender 0 8) e))))))
     (:publish (destructuring-bind (json what) (rest m)
                 (let ((via (%bot-publish bot (cl-nostr.event:json->event json) what)))
