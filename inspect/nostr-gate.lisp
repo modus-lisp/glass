@@ -1007,7 +1007,44 @@ wherever it matters, because the file is the half that survives a restart."
       (eq :denied (reply *rando* "help")))
   (ok "a stranger has no role" (null (role *rando* "help")))
   (ok "and a non-command is NIL rather than :denied — there is nothing to deny"
-      (null (reply *rando* "hello there"))))
+      (null (reply *rando* "hello there")))
+
+  (format t "~&   -- something that is no command --~%")
+  (ok "owner: a word this box does not know -> told so, and the list"
+      (let ((r (reply *owner* "usage"))) (and (search "don't know" r) (search "revoke" r))))
+  (ok "  …which is too long to be answered in its turn by another box"
+      (null (glass::%unknown-command-p (reply *owner* "usage"))))
+  (ok "device: the same -> nothing" (null (reply *guest* "usage")))
+  (ok "owner: signalling -> nothing, short or not"
+      (notany (lambda (s) (reply *owner* s))
+              (list "{\"type\":\"bye\"}" "v=0" "candidate:1 1 udp 1 10.0.0.1 9 typ host"
+                    (make-string 500 :initial-element #\x))))
+
+  (format t "~&   -- what the host adds --~%")
+  (let* ((got :none)
+         (glass:*session-commands*
+           (list (list :turn "turn <server> <user> <password>" "a TURN server"
+                       (lambda (arg) (setf got arg) (values "Set." t))))))
+    (ok "owner: its argument arrives whole, its case kept, past 80 characters"
+        (let ((long (format nil "turn:Host.example:3478 User ~a" (make-string 90 :initial-element #\P))))
+          (reply *owner* (format nil "Turn ~a" long))
+          (equal got long)))
+    (ok "  …pasted without the word" (progn (reply *owner* "turn:h.example:1 u P#w") (equal got "turn:h.example:1 u P#w")))
+    (ok "  …with a colon after the word" (progn (reply *owner* "turn: h.example:1 u p") (equal got "h.example:1 u p")))
+    (ok "  …and alone it is NIL" (progn (reply *owner* "turn") (null got)))
+    (ok "its reply carries a link when it asks for one"
+        (let ((r (reply *owner* "turn x"))) (and (search "Set." r) (search "&code=" r))))
+    (ok "help lists it, for the owner" (search "a TURN server" (reply *owner* "help")))
+    (ok "  …and not for a device" (not (search "TURN" (reply *guest* "help"))))
+    (setf got :none)
+    (ok "device and stranger: DENIED, and it is not run"
+        (and (eq :denied (reply *guest* "turn a b c")) (eq :denied (reply *rando* "turn a b c")) (eq got :none)))
+    (let ((glass::*session-commands-after* 1000))
+      (ok "one sent before the last one done, or that one again, is not done; a later one is"
+          (and (glass::%session-command-again-p "turn a" 999) (glass::%session-command-again-p "turn a" 1000)
+               (not (glass::%session-command-again-p "turn a" 1001))
+               (glass::%session-command-again-p "turn a" 1001)))
+      (ok "  …and `link' is never held to that" (not (glass::%session-command-again-p "link" 5))))))
 
 (ok "the owner's revoke actually revokes"
     (progn (glass:nostr-command-reply *owner* (format nil "revoke ~a" (subseq *guest* 0 8)))

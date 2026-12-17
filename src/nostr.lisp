@@ -1687,10 +1687,53 @@ guess about it."
 ;;;   devices              list enrolled terminals      ALLOWLIST ONLY
 ;;;   revoke <prefix|all>  un-enrol one or all          ALLOWLIST ONLY
 ;;;   help / ?             this list                    allowlist or device
+;;;   what the host adds   *SESSION-COMMANDS*           ALLOWLIST ONLY
+;;;
+;;; AN ALLOWLISTED PERSON WHO TYPES SOMETHING ELSE IS SENT THE LIST.  Nobody guesses `help' at a box
+;;; that has ignored their last two messages.  Only they are: to anybody else this stays silent.
 ;;;
 ;;; A DENIED COMMAND PRODUCES NO REPLY AT ALL, only a local log line.  Silence rather than "denied"
 ;;; is on purpose: a reply is an oracle telling an unknown sender that the box is here, is listening,
 ;;; and understood them.
+
+(defvar *session-commands* '()
+  "Commands the program around this desktop adds, for the allowlist only: a list of
+(NAME USAGE HELP FUNCTION).  NAME is a keyword, typed as its name; USAGE and HELP are its line in
+`help'.  FUNCTION is called on the owner with what was typed after the name, its case kept, or NIL.
+It returns the reply, and as a second value T to have a fresh login link sent with it.
+
+What is typed can be a password (a TURN server's), so nothing in this file logs it or repeats it;
+FUNCTION must not either, and must signal nothing that quotes it.")
+
+(defparameter *session-command-length* 400
+  "The longest DM that can be one of *SESSION-COMMANDS*: a TURN setting is longer than the 80
+characters the built-in ones fit in.")
+
+(defun %whitespace-p (c) (member c '(#\Space #\Tab #\Newline #\Return)))
+
+(defun %parse-session-command (payload)
+  "PAYLOAD -> (values NAME ARG) if it is one of *SESSION-COMMANDS*.  `turn:host ...' is `turn' too,
+with all of it for ARG: that is what a person pastes."
+  (let* ((txt (string-trim '(#\Space #\Tab #\Newline #\Return) payload))
+         (sp (or (position-if #'%whitespace-p txt) (length txt)))
+         (colon (position #\: txt :end sp)))
+    (flet ((named (end) (find (subseq txt 0 end) *session-commands* :key #'first :test #'string-equal))
+           (after (start) (let ((b (position-if-not #'%whitespace-p txt :start start)))
+                            (and b (subseq txt b)))))
+      (cond ((zerop (length txt)) nil)
+            ((named sp) (values (first (named sp)) (after sp)))
+            ((and colon (named colon))
+             (values (first (named colon)) (if (= (1+ colon) sp) (after sp) txt)))))))
+
+(defun %unknown-command-p (payload)
+  "Whether PAYLOAD, which is no command, reads like a person trying one: short, and not signalling
+(JSON or SDP), which the gateway answers.  The list it is answered with is longer than this allows,
+so two boxes that trust each other cannot keep each other talking."
+  (let ((txt (and (stringp payload) (string-trim '(#\Space #\Tab #\Newline #\Return) payload))))
+    (and txt (< 0 (length txt) 100)
+         (not (find (char txt 0) "{["))
+         (not (and (> (length txt) 1) (string-equal "v=" txt :end2 2)))
+         (not (search "candidate:" txt)))))
 
 (defun parse-nostr-command (payload)
   "A short text DM -> (values VERB ARG), or NIL if it is not a command.
@@ -1699,6 +1742,9 @@ guess about it."
 because it is what the deployed clients and the people using them have been typing at it, and a
 surface that silently stops recognising a word somebody has in their message history is a worse bug
 than a generous match."
+  (when (and (stringp payload) (<= (length payload) *session-command-length*))
+    (multiple-value-bind (name arg) (%parse-session-command payload)
+      (when name (return-from parse-nostr-command (values name arg)))))
   (when (and (stringp payload) (<= (length payload) 80))
     (let* ((txt (string-trim '(#\Space #\Tab #\Newline #\Return) (string-downcase payload)))
            (sp (position #\Space txt))
@@ -1836,6 +1882,46 @@ nothing noticed.  The site was serving /k42.html; this box handed out /k27.html 
 be stale.  Without that system loaded the environment is still where the value comes from, which is
 exactly as good as it ever was and no worse.")
 
+(defun %link-reply (pubkey)
+  "What `link' answers PUBKEY with.
+
+MINTED :FOR THE SENDER, which is what makes asking twice safe.  `Ask for a link, tap nothing, ask
+again' is the commonest shape there is, and without a recipient on the mint every unused link in
+that history stays armed until its TTL runs out.  With one, the new link cancels the old ones in
+the same critical section that mints it -- so at most ONE outstanding code per person exists, and
+it is always the most recent."
+  (if (null *login-url-base*)
+      "This box has no published client to link to (LOGIN_URL_BASE is unset)."
+      (multiple-value-bind (token killed) (mint-login-token :ttl *login-ttl* :for pubkey)
+        (if token
+            (format nil "Fresh glass login link~@[ for ~a~] (expires in ~a min):~%~%~a~@[~%~%~a~]"
+                    (%session-name-for-dm)
+                    (max 1 (round *login-ttl* 60))
+                    (login-link-url token)
+                    ;; said out loud, because a person who taps an older link
+                    ;; after this will be refused and deserves to know why
+                    (and (integerp killed) (plusp killed)
+                         "This replaces any earlier link I sent you — those no longer work."))
+            "This box has no identity and cannot mint a link."))))
+
+(defun %help-reply (admin)
+  "The commands, with what each does.  A device is told only of the ones it may use."
+  (with-output-to-string (o)
+    (format o "You can send me:~%")
+    (flet ((line (usage help) (format o "~%~a~%    ~a~%" usage help)))
+      (line "link" "a new link to this desktop; it replaces the last one")
+      (when admin
+        (line "devices" "the browsers that can connect without a new link (devices all: the past ones too)")
+        (line "revoke <first 8>" "make one of them need a new link (revoke all: every one)")
+        (loop for (nil usage help) in *session-commands* do (line usage help)))
+      (line "help" "this list"))))
+
+(defun %session-command-reply (pubkey verb arg)
+  (destructuring-bind (name usage help function) (assoc verb *session-commands*)
+    (declare (ignore name usage help))
+    (multiple-value-bind (reply link) (funcall function arg)
+      (if link (format nil "~a~%~%~a" reply (%link-reply pubkey)) reply))))
+
 (define-owned nostr-command-reply (pubkey payload)
   "The reply this box owes PUBKEY for a command DM, or NIL if PAYLOAD is not a command.
 
@@ -1855,41 +1941,18 @@ that is the whole reason the two surfaces cannot drift apart."
                  (:link
                   ;; the one command an enrolled device may also use: a terminal whose code is about
                   ;; to lapse can refresh itself with nobody doing anything.
-                  ;;
-                  ;; MINTED :FOR THE SENDER, which is what makes asking twice safe.  "Ask for a
-                  ;; link, tap nothing, ask again" is the commonest shape there is, and without a
-                  ;; recipient on the mint every unused link in that history stays armed until its
-                  ;; TTL runs out.  With one, the new link cancels the old ones in the same critical
-                  ;; section that mints it — so at most ONE outstanding code per person exists, and
-                  ;; it is always the most recent.
-                  (cond ((not (or admin dev)) :denied)
-                        ((null *login-url-base*)
-                         "This box has no published client to link to (LOGIN_URL_BASE is unset).")
-                        (t (multiple-value-bind (token killed)
-                               (mint-login-token :ttl *login-ttl* :for pubkey)
-                             (if token
-                                 (format nil "Fresh glass login link~@[ for ~a~] (expires in ~a min):~%~%~a~@[~%~%~a~]"
-                                         (%session-name-for-dm)
-                                         (max 1 (round *login-ttl* 60))
-                                         (login-link-url token)
-                                         ;; said out loud, because a person who taps an older link
-                                         ;; after this will be refused and deserves to know why
-                                         (and (integerp killed) (plusp killed)
-                                              "This replaces any earlier link I sent you — those no longer work."))
-                                 "This box has no identity and cannot mint a link.")))))
+                  (if (or admin dev) (%link-reply pubkey) :denied))
                  (:devices
                   (if admin
                       (describe-enrolments
                        :state (if (and arg (string-equal arg "all")) :all :active))
                       :denied))
                  (:revoke (if admin (describe-revoke arg :by pubkey) :denied))
-                 (:help
-                  (if (or admin dev)
-                      (format nil "Commands:~%  link~%~@[~a~]"
-                              (and admin "  devices [all]~%  revoke <first-8> | revoke all~%"))
-                      :denied))
-                 (t nil))))
-        (values reply verb role)))))
+                 (:help (if (or admin dev) (%help-reply admin) :denied))
+                 (t (if admin (%session-command-reply pubkey verb arg) :denied)))))
+        (return-from nostr-command-reply (values reply verb role)))))
+  (when (and (%unknown-command-p payload) (allowed-pubkey-p pubkey))
+    (values (format nil "I don't know that one. ~a" (%help-reply t)) :unknown :allowlist)))
 
 ;;; ==============================================================================================
 ;;; THE ADMISSION SERVICE — the transport's end of all of the above
@@ -2611,13 +2674,15 @@ log line, not a bot that stops listening."
               (let ((verb (parse-nostr-command payload)))
                 (cond
                   ;; Not a command: an SDP offer, or somebody's chatter.  The gateway answers
-                  ;; offers; this file has no opinion about them and says nothing at all.
-                  ((null verb) (incf (svref counts +bot-ignored+)))
+                  ;; offers; this file has no opinion about them and says nothing at all.  Something
+                  ;; short goes to the owner, who knows whether its sender is told what there is.
+                  ((and (null verb) (not (%unknown-command-p payload)))
+                   (incf (svref counts +bot-ignored+)))
                   ((and (integerp rumor-at) (plusp rumor-at)
                         (> (- (unix-now) rumor-at) max-age))
                    (incf (svref counts +bot-ignored+))
                    (say "~(~a~) from ~a… is ~ds old — ignored (backlog replay)"
-                        verb (subseq sender 0 8) (- (unix-now) rumor-at)))
+                        (or verb :unknown) (subseq sender 0 8) (- (unix-now) rumor-at)))
                   (t (%bot-tell out (list :ask sender payload rumor-at))))))))
       (serious-condition (e) (say "dm: ~a" e)))))
 
@@ -2651,11 +2716,28 @@ everything for the owner goes to OUT.  Ends on (:STOP)."
 
 ;;; ---- the owner ----------------------------------------------------------------------
 
+(defvar *session-commands-after* nil
+  "The time of the last of *SESSION-COMMANDS* done, and before any the time this program's first bot
+started.")
+
+(defun %session-command-again-p (payload rumor-at)
+  "Whether PAYLOAD is a session command that a relay is telling us of again, or out of order.  These
+change how the desktop is set up, and a bot that starts anew (access turned off and on at the desk)
+is sent the last minutes' DMs once more: an `off' among them must not turn it off again."
+  (and (integerp rumor-at) (stringp payload) *session-commands*
+       (assoc (parse-nostr-command payload) *session-commands*)
+       (cond ((and *session-commands-after* (<= rumor-at *session-commands-after*)) t)
+             (t (setf *session-commands-after* (min rumor-at (unix-now))) nil))))
+
 (defun %bot-answer (bot sender payload rumor-at)
   "Answer one command, on the owner: the only place this file's stores are written from."
+  (when (and (allowed-pubkey-p sender) (%session-command-again-p payload rumor-at))
+    (%bot-say bot "~(~a~) from ~a… was sent before the last one done, or is that one -- ignored"
+              (parse-nostr-command payload) (subseq sender 0 8))
+    (return-from %bot-answer nil))
   (multiple-value-bind (reply verb role) (nostr-command-reply sender payload)
     (cond
-      ((null verb) nil)
+      ((null verb) (incf (svref (nostr-bot-counts bot) +bot-ignored+)))
       ((or (null reply) (eq reply :denied))
        (incf (svref (nostr-bot-counts bot) +bot-denied+))
        ;; NO REPLY.  Silence is the denial: an answer would tell an unknown sender that this box
@@ -2737,6 +2819,7 @@ still a desktop, and a desktop that did not start is not."
                             run on the owner) — use :HOOK or NIL — bot NOT started~%")
     (finish-output *error-output*)
     (return-from start-nostr-bot nil))
+  (unless *session-commands-after* (setf *session-commands-after* (1- (unix-now))))
   (let ((bot nil))
     (handler-case
         (let* ((kp (cl-nostr.keys:keypair-from-secret *box-secret*))
@@ -2850,7 +2933,7 @@ still has the generic default, which would name nothing."
                      bot
                      (cl-nostr.nip59:build-giftwrap
                       (nostr-bot-keypair bot) pubkey
-                      (format nil "Your glass desktop~@[ ~a~] is up (expires in ~a min):~%~%~a~@[~%~%~a~]"
+                      (format nil "Your glass desktop~@[ ~a~] is up (expires in ~a min):~%~%~a~@[~%~%~a~]~%~%Reply \"help\" for what else you can send me."
                               (%session-name-for-dm)
                               (max 1 (round ttl 60)) url
                               (and (integerp killed) (plusp killed)
@@ -2868,6 +2951,13 @@ still has the generic default, which would name nothing."
                              nil))
                 (serious-condition (e)
                   (format *error-output* "~&@@ link: could not send: ~a~%" e) nil))))))))))
+
+(defun bot-relays-line (&optional (bot *session-nostr-bot*))
+  "The bot's relays, each with whether it is connected: for a person."
+  (and bot (format nil "~{~a~^, ~}"
+                   (mapcar (lambda (r) (format nil "~a~:[ (not connected)~;~]" (cl-nostr.relay:relay-url r)
+                                               (cl-nostr.relay:relay-connected-p r)))
+                           (cl-nostr.pool:pool-relays (nostr-bot-pool bot))))))
 
 (defun nostr-bot-report (&optional (bot *session-nostr-bot*))
   (if (null bot)
