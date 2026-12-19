@@ -156,6 +156,33 @@
   "FG (linear, 4096ths) over the sRGB byte DST8 at coverage A in 4096ths (IA = 4096 - A)."
   (aref scribe:*linear->srgb* (ash (+ (* ia (aref *srgb->lin12* dst8)) (* a lfg) 2048) -12)))
 
+(defun fb-blend (fb x y color a)
+  "COLOR over pixel (X,Y) of FB at coverage A in 4096ths (no-op out of bounds; ignores the
+   clip box), in either format, as FB-TEXT blends: gamma-correct in :XRGB; in :I420 luma
+   blended and the pixel's 2x2 chroma block nudged a quarter of A toward COLOR's chroma --
+   or, at full coverage, given it, as FB-PUT does."
+  (when (and (> a 0) (< -1 x (fb-width fb)) (< -1 y (fb-height fb)))
+    (let ((idx (+ (* y (fb-width fb)) x)) (a (min a 4096)))
+      (if (eq (fb-format fb) :i420)
+          (let* ((yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb))
+                 (ci (+ (ash x -1) (* (ash y -1) (fb-chroma-width fb))))
+                 ;; full coverage is FB-PUT's chroma; a partial pixel nudges it a quarter of A
+                 (ia (- 4096 a)) (q (if (>= a 4096) 4096 (ash a -2))) (iq (- 4096 q)))
+            (declare (type (simple-array (unsigned-byte 8) (*)) yp up vp))
+            (setf (aref yp idx) (ash (+ (* (aref yp idx) ia) (* (%rgb-y color) a) 2048) -12)
+                  (aref up ci) (ash (+ (* (aref up ci) iq) (* (%rgb-u color) q) 2048) -12)
+                  (aref vp ci) (ash (+ (* (aref vp ci) iq) (* (%rgb-v color) q) 2048) -12)))
+          (let ((px (fb-pixels fb)))
+            (declare (type (simple-array (unsigned-byte 32) (*)) px))
+            (setf (aref px idx)
+                  (if (>= a 4096)
+                      (logand color #xffffff)
+                      (let ((d (aref px idx)) (ia (- 4096 a)))
+                        (logior (ash (%over12 (ldb (byte 8 16) d) (aref *srgb->lin12* (ldb (byte 8 16) color)) a ia) 16)
+                                (ash (%over12 (ldb (byte 8 8) d) (aref *srgb->lin12* (ldb (byte 8 8) color)) a ia) 8)
+                                (%over12 (ldb (byte 8 0) d) (aref *srgb->lin12* (ldb (byte 8 0) color)) a ia)))))))))
+  color)
+
 (defun fb-text (fb x y string &key (size 13) (color +black+) (font (default-font))
                                    (alpha 1d0))
   "Draw STRING onto FB with its top-left near (X,Y), at SIZE px, in COLOR

@@ -840,7 +840,7 @@
    so it may take its time (a WebRTC dial does)."
   (let ((r (%make-remote :host host :port port :password password :connector connector
                          :resizable resizable
-                         :fb (or fb (glass:make-framebuffer width height (glass:rgb 24 24 24)))
+                         :fb (or fb (glass:make-framebuffer width height (glass:rgb 24 24 24) :xrgb))
                          :on-resize on-resize)))
     (%notice r (format nil "~a:~d — connecting…" host port))
     (setf (remote-reader r)

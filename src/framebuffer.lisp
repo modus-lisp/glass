@@ -164,7 +164,10 @@ would not have to visit every call site in the tree."
   ;; framebuffer has TWO of these and both used to be called "framebuffer", so a cycle
   ;; between them read as "framebuffer waited for framebuffer" — true, unhelpful, and
   ;; ambiguous about whether the two were different framebuffers or the two locks of one.
-  (%frame-lock nil))                    ; FB-FRAME-LOCK: guards the (damage copy frameno) triple
+  (%frame-lock nil)                     ; FB-FRAME-LOCK: guards the (damage copy frameno) triple
+  ;; :I420 only: an X8R8G8B8 copy, kept up to date a region at a time by FB-XRGB-VIEW, for a
+  ;; reader that speaks X8R8G8B8 only (the RFB encoder)
+  (%xrgb-view nil))
 
 ;;; THE TWO LOCKS ARE MADE ON FIRST USE.  A framebuffer used to make both when it was made, and on
 ;;; bare Modus a mutex is a 64-byte cell from a fixed arena that is never given back: every menu,
@@ -509,14 +512,21 @@ would not have to visit every call site in the tree."
 
 (defun fb-blit-clipped (dst src dx dy)
   "SRC into DST at (DX,DY), clipped to DST and its clip box, a row at a time, in either
-   format (both the same).  The desk's window blit.  In :I420 a window at an odd position
+   format (both the same; two different ones a pixel at a time).  The desk's window blit.  In :I420 a window at an odd position
    has its chroma placed half a pixel off -- invisible at 4:2:0's chroma resolution."
   (let* ((sw (fb-width src)) (sh (fb-height src))
          (clip (fb-clip dst)) (tw (fb-width dst)) (th (fb-height dst))
          (x0 (max 0 dx (if clip (first clip) 0))) (x1 (min tw (+ dx sw) (if clip (third clip) tw)))
          (y0 (max 0 dy (if clip (second clip) 0))) (y1 (min th (+ dy sh) (if clip (fourth clip) th))))
     (when (and (< x0 x1) (< y0 y1))
-      (if (eq (fb-format dst) :i420)
+      (cond
+        ((and (eq (fb-format dst) :i420) (eq (fb-format src) :xrgb))
+         (fb-xrgb-rect-i420 dst src dx dy x0 y0 x1 y1))
+        ((not (eq (fb-format dst) (fb-format src)))      ; mixed: converted a pixel at a time
+         (loop for ty from y0 below y1
+               do (loop for tx from x0 below x1
+                        do (fb-put dst tx ty (fb-get src (- tx dx) (- ty dy))))))
+        ((eq (fb-format dst) :i420)
           (let ((sp (fb-y src)) (dp (fb-y dst))
                 (scw (fb-chroma-width src)) (dcw (fb-chroma-width dst))
                 (sch (fb-chroma-height src)))
@@ -532,11 +542,12 @@ would not have to visit every call site in the tree."
                              (replace (fb-u dst) (fb-u src) :start1 (+ (* cy dcw) a) :end1 (+ (* cy dcw) b)
                                                             :start2 (+ (* scy scw) (- a cdx)))
                              (replace (fb-v dst) (fb-v src) :start1 (+ (* cy dcw) a) :end1 (+ (* cy dcw) b)
-                                                            :start2 (+ (* scy scw) (- a cdx))))))))
+                                                            :start2 (+ (* scy scw) (- a cdx)))))))))
+        (t
           (let ((sp (fb-pixels src)) (dp (fb-pixels dst)))
             (loop for ty from y0 below y1
                   do (replace dp sp :start1 (+ (* ty tw) x0) :end1 (+ (* ty tw) x1)
-                                    :start2 (+ (* (- ty dy) sw) (- x0 dx)))))))
+                                    :start2 (+ (* (- ty dy) sw) (- x0 dx))))))))
     (fb-touch dst)
     dst))
 
@@ -594,13 +605,13 @@ would not have to visit every call site in the tree."
 ;;; it is shown, and only what changed: a row at a time into a scratch row the platform copies
 ;;; to the screen.  The same BT.601 limited-range matrix as %YCC-RGB, exactly.
 
-(defun fb-i420-row-xrgb (fb y x0 n out &optional (k 1))
+(defun fb-i420-row-xrgb (fb y x0 n out &optional (k 1) (start 0))
   "Pixels X0 .. X0+N-1 of row Y of :I420 framebuffer FB as X8R8G8B8 words into OUT from
-   index 0, each K times across (a screen K times the desk's density).  OUT, which must
-   hold N*K words."
-  (declare (type fixnum y x0 n k) (type (simple-array (unsigned-byte 32) (*)) out))
+   index START, each K times across (a screen K times the desk's density).  OUT, which must
+   hold START + N*K words."
+  (declare (type fixnum y x0 n k start) (type (simple-array (unsigned-byte 32) (*)) out))
   (let* ((w (fb-width fb)) (yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb))
-         (crow (* (ash y -1) (fb-chroma-width fb))) (yrow (* y w)) (o 0))
+         (crow (* (ash y -1) (fb-chroma-width fb))) (yrow (* y w)) (o start))
     (declare (type fixnum w crow yrow o) (type (simple-array (unsigned-byte 8) (*)) yp up vp))
     (dotimes (i n out)
       (let* ((x (+ x0 i)) (ci (+ crow (ash x -1)))
@@ -612,6 +623,124 @@ would not have to visit every call site in the tree."
              (px (logior (ash (max 0 (min 255 r)) 16) (ash (max 0 (min 255 g)) 8) (max 0 (min 255 b)))))
         (declare (type fixnum x ci c d e r g b px))
         (dotimes (j k) (setf (aref out o) px) (incf o))))))
+
+(defun fb-xrgb-view (fb &optional (region :full))
+  "FB itself when it is :XRGB; for an :I420 FB, an :XRGB framebuffer of the same size holding
+   its pixels, brought up to date inside REGION ((x0 y0 x1 y1), exclusive, or :FULL) -- what
+   the RFB encoder diffs and encodes.  Made (and converted whole) on first use and at a new
+   size; after that a writer's damage box is all that is converted."
+  (if (eq (fb-format fb) :xrgb)
+      fb
+      (let* ((w (fb-width fb)) (h (fb-height fb)) (v (fb-%xrgb-view fb)))
+        (unless (and v (= (fb-width v) w) (= (fb-height v) h))
+          (setf v (make-framebuffer w h +black+ :xrgb) (fb-%xrgb-view fb) v region :full))
+        (let ((x0 0) (y0 0) (x1 w) (y1 h))
+          (when (consp region)
+            (setf x0 (max 0 (first region)) y0 (max 0 (second region))
+                  x1 (min w (third region)) y1 (min h (fourth region))))
+          (when (< x0 x1)
+            (loop for y from y0 below y1
+                  do (fb-i420-row-xrgb fb y x0 (- x1 x0) (fb-pixels v) 1 (+ (* y w) x0)))))
+        (fb-touch v)
+        v)))
+
+;;; ---- X8R8G8B8 into Y'CbCr ----------------------------------------------------
+
+(defun fb-xrgb-rect-i420 (dst src dx dy x0 y0 x1 y1)
+  "Pixels [X0,X1) x [Y0,Y1) of :I420 framebuffer DST from :XRGB framebuffer SRC placed at
+   (DX,DY) in it (the caller clips: every pixel named must be in both).  Luma a pixel at a time;
+   each chroma sample the rectangle touches from the mean of its block's pixels inside it.  How
+   a program that draws X8R8G8B8 for itself -- a clock with its own anti-aliasing -- shows on a
+   Y'CbCr desk, converting only what it changed."
+  (declare (type fixnum dx dy x0 y0 x1 y1))
+  (let* ((dw (fb-width dst)) (sw (fb-width src)) (cw (fb-chroma-width dst))
+         (yp (fb-y dst)) (up (fb-u dst)) (vp (fb-v dst)) (sp (fb-pixels src)))
+    (declare (type fixnum dw sw cw)
+             (type (simple-array (unsigned-byte 8) (*)) yp up vp)
+             (type (simple-array (unsigned-byte 32) (*)) sp))
+    (when (and (< x0 x1) (< y0 y1))
+      (loop for ty of-type fixnum from y0 below y1
+            for srow of-type fixnum = (- (* (- ty dy) sw) dx)
+            for drow of-type fixnum = (* ty dw)
+            do (loop for tx of-type fixnum from x0 below x1
+                     do (setf (aref yp (+ drow tx)) (%rgb-y (aref sp (+ srow tx))))))
+      (loop for cy of-type fixnum from (ash y0 -1) below (ash (1+ y1) -1)
+            do (loop for cx of-type fixnum from (ash x0 -1) below (ash (1+ x1) -1)
+                     do (let ((r 0) (g 0) (b 0) (n 0))
+                          (declare (type fixnum r g b n))
+                          (loop for ty of-type fixnum from (max y0 (* 2 cy)) below (min y1 (+ 2 (* 2 cy)))
+                                do (loop for tx of-type fixnum from (max x0 (* 2 cx)) below (min x1 (+ 2 (* 2 cx)))
+                                         do (let ((c (aref sp (+ (* (- ty dy) sw) (- tx dx)))))
+                                              (incf r (ldb (byte 8 16) c)) (incf g (ldb (byte 8 8) c))
+                                              (incf b (ldb (byte 8 0) c)) (incf n))))
+                          (let ((c (logior (ash (floor r n) 16) (ash (floor g n) 8) (floor b n))))
+                            (setf (aref up (+ (* cy cw) cx)) (%rgb-u c)
+                                  (aref vp (+ (* cy cw) cx)) (%rgb-v c)))))))
+    (fb-touch dst)
+    dst))
+
+;;; ---- magnifying in Y'CbCr ----------------------------------------------------
+
+(defun fb-blit-scaled-clipped (dst src ox oy scale)
+  "SRC into DST at (OX,OY) magnified by SCALE (a positive rational), nearest neighbour, clipped
+   to DST and its clip box, in any pair of formats.  Destination pixel (OX+i, OY+j) is source
+   pixel (floor i*SW/OW, floor j*SH/OH), OW x OH being the magnified size.
+
+   :I420 into :I420 is plane by plane: luma by a column map built once and a row built once per
+   source row (the rows that repeat it are copies); each chroma sample the clipped rectangle
+   touches takes the chroma of the source pixel under its block's top-left luma pixel (clamped
+   into the rectangle).  Mixed formats go a pixel at a time through FB-GET and FB-PUT."
+  (let* ((sw (fb-width src)) (sh (fb-height src))
+         (dw (fb-width dst)) (dh (fb-height dst))
+         (ow (max 1 (round (* sw scale)))) (oh (max 1 (round (* sh scale))))
+         (clip (fb-clip dst))
+         (x0 (max 0 ox (if clip (first clip) 0))) (x1 (min dw (+ ox ow) (if clip (third clip) dw)))
+         (y0 (max 0 oy (if clip (second clip) 0))) (y1 (min dh (+ oy oh) (if clip (fourth clip) dh))))
+    (declare (type fixnum sw sh dw dh ow oh x0 x1 y0 y1))
+    (when (and (< x0 x1) (< y0 y1) (plusp sw) (plusp sh))
+      (flet ((sx-of (tx) (min (1- sw) (floor (* (- tx ox) sw) ow)))
+             (sy-of (ty) (min (1- sh) (floor (* (- ty oy) sh) oh))))
+        (declare (inline sx-of sy-of))
+        (cond
+          ((and (eq (fb-format dst) :i420) (eq (fb-format src) :i420))
+           (let* ((n (- x1 x0))
+                  (cols (make-array n :element-type 'fixnum))
+                  (syp (fb-y src)) (dyp (fb-y dst)) (last -1) (built 0))
+             (declare (type (simple-array fixnum (*)) cols)
+                      (type (simple-array (unsigned-byte 8) (*)) syp dyp)
+                      (type fixnum n last built))
+             (dotimes (i n) (setf (aref cols i) (sx-of (+ x0 i))))
+             (loop for ty of-type fixnum from y0 below y1
+                   for sy of-type fixnum = (sy-of ty)
+                   for drow of-type fixnum = (* ty dw)
+                   do (if (= sy last)
+                          (replace dyp dyp :start1 (+ drow x0) :end1 (+ drow x1) :start2 built)
+                          (let ((srow (* sy sw)))
+                            (declare (type fixnum srow))
+                            (dotimes (i n)
+                              (setf (aref dyp (+ drow x0 i)) (aref syp (+ srow (aref cols i)))))
+                            (setq last sy built (+ drow x0)))))
+             (let* ((scw (fb-chroma-width src)) (dcw (fb-chroma-width dst))
+                    (sup (fb-u src)) (svp (fb-v src)) (dup (fb-u dst)) (dvp (fb-v dst))
+                    (cx0 (ash x0 -1)) (cx1 (ash (1+ x1) -1)) (cn (- cx1 cx0))
+                    (ccols (make-array cn :element-type 'fixnum)))
+               (declare (type (simple-array (unsigned-byte 8) (*)) sup svp dup dvp)
+                        (type (simple-array fixnum (*)) ccols) (type fixnum scw dcw cx0 cx1 cn))
+               (dotimes (i cn)
+                 (setf (aref ccols i) (ash (sx-of (max x0 (min (1- x1) (* 2 (+ cx0 i))))) -1)))
+               (loop for cy of-type fixnum from (ash y0 -1) below (ash (1+ y1) -1)
+                     for srow of-type fixnum = (* (ash (sy-of (max y0 (min (1- y1) (* 2 cy)))) -1) scw)
+                     for drow of-type fixnum = (+ (* cy dcw) cx0)
+                     do (dotimes (i cn)
+                          (setf (aref dup (+ drow i)) (aref sup (+ srow (aref ccols i)))
+                                (aref dvp (+ drow i)) (aref svp (+ srow (aref ccols i)))))))))
+          (t
+           (loop for ty from y0 below y1
+                 do (let ((sy (sy-of ty)))
+                      (loop for tx from x0 below x1
+                            do (fb-put dst tx ty (fb-get src (sx-of tx) sy)))))))))
+    (fb-touch dst)
+    dst))
 
 (defun fb-hline (fb x y w color) (fb-rect fb x y w 1 color))
 (defun fb-vline (fb x y h color) (fb-rect fb x y 1 h color))
@@ -664,6 +793,8 @@ would not have to visit every call site in the tree."
     ((= scale 1) (fb-blit dst src dx dy))
     ((and (integerp scale) (> scale 1) (eq (fb-format dst) :xrgb) (eq (fb-format src) :xrgb))
      (%fb-blit-scaled-int dst src dx dy scale))
+    ((and (eq (fb-format dst) :i420) (eq (fb-format src) :i420) (null (fb-clip dst)))
+     (fb-blit-scaled-clipped dst src dx dy scale))
     (t
       (let* ((sw (fb-width src)) (sh (fb-height src))
              (dw (round (* sw scale))) (dh (round (* sh scale))))
@@ -677,6 +808,11 @@ would not have to visit every call site in the tree."
   "The rectangle (X,Y,W,H) of SRC into DST at (X*K, Y*K), magnified by the whole number K: the
    same pixels FB-BLIT-SCALED would put there, for a host that knows what changed and need not
    magnify the rest.  Clipped to both framebuffers."
+  (when (and (eq (fb-format dst) :i420) (eq (fb-format src) :i420))
+    ;; the rectangle as a clip box on DST, and the whole of SRC magnified under it
+    (with-fb-clip (dst (* x k) (* y k) (* w k) (* h k))
+      (fb-blit-scaled-clipped dst src 0 0 k))
+    (return-from fb-blit-scaled-region dst))
   (unless (and (eq (fb-format dst) :xrgb) (eq (fb-format src) :xrgb))
     (dotimes (j (* h k))
       (dotimes (i (* w k))

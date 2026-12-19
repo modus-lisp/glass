@@ -374,7 +374,7 @@
              (declare (fixnum dash tt e))
              (+ (floor +sc-stop-at+ 60) (floor (* e (floor (- 60000000 +sc-stop-at+) 60)) 256))))))
 
-(defun station-clock-app (fb &key zone damage lean (second-hand t))
+(defun station-clock-app (out &key zone damage lean (second-hand t))
   "A railway station clock filling FB (register it DENSITY-AWARE, so it draws in screen pixels).
    ZONE, hours west of Greenwich as DECODE-UNIVERSAL-TIME takes it, or NIL for the Lisp's own.
    DAMAGE, if given, is called (X0 Y0 X1 Y1), inclusive pixels, for each region a frame changed, so
@@ -387,13 +387,17 @@
    whose heap is a few hundred KB (the Nokia 105 in 1-2 MB).
    SECOND-HAND NIL: the hour and minute hands only, no red second hand, disc or hub -- the clock
    changes once a minute, so DIRTY-P is true once a minute: for a screen where every frame
-   costs, an e-ink panel's refresh and its battery (the Kindle desks)."
-  (let* ((face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*)))
+   costs, an e-ink panel's refresh and its battery (the Kindle desks).
+   AN :I420 OUT (a Y'CbCr desk): the clock draws into an X8R8G8B8 framebuffer of its own, its
+   anti-aliasing and all, and converts into OUT only the boxes a frame changed."
+  (let* ((yuv (eq (glass:fb-format out) :i420))
+         (fb (if yuv (glass:make-framebuffer (glass:fb-width out) (glass:fb-height out) *station-clock-bg* :xrgb) out))
+         (face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg* :xrgb)))
          (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
          (rr 0) (geo nil)
          (shown-sweep -1) (shown-m -1) (shown-h -1)
-         (base (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg*))
+         (base (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg* :xrgb))
          (base-m -1) (base-h -1) (base-boxes '())  ; the hour and minute hands BASE holds, and where
          (shown-boxes :full)                 ; where the second hand is in FB, or :FULL: all to draw
          (decoded-ut nil) (ds 0) (dm 0) (dh 0))
@@ -450,18 +454,22 @@
                                 (box (%sc-disc fb (+ cx (floor (* (aref g 12) sn) 65536)) (- cy (floor (* (aref g 12) cs) 65536))
                                                (aref g 13) red)))
                               (box (%sc-disc fb cx cy (aref g 14) red))))
-                          (when damage
+                          (flet ((changed (x0 y0 x1 y1)
+                                   (when yuv
+                                     (glass:fb-xrgb-rect-i420 out fb 0 0 x0 y0 (1+ x1) (1+ y1)))
+                                   (when damage (funcall damage x0 y0 x1 y1))))
                             (if full
-                                (funcall damage 0 0 (1- (glass:fb-width fb)) (1- (glass:fb-height fb)))
-                                (dolist (b (append refresh shown-boxes boxes)) (apply damage b))))
+                                (changed 0 0 (1- (glass:fb-width fb)) (1- (glass:fb-height fb)))
+                                (dolist (b (append refresh shown-boxes boxes)) (apply #'changed b))))
                           (setf shown-boxes boxes))
-                        (glass:fb-touch fb)
+                        (glass:fb-touch out)
                         t)))))
               nil
               nil
               ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
               (lambda (w h)
-                (glass:fb-resize fb w h *station-clock-bg*)
+                (glass:fb-resize out w h *station-clock-bg*)
+                (when yuv (glass:fb-resize fb w h *station-clock-bg*))
                 (when face (glass:fb-resize face w h *station-clock-bg*))
                 (glass:fb-resize base w h *station-clock-bg*)
                 (layout))))))

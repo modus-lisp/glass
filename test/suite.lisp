@@ -21,7 +21,7 @@
   '("inspect/headset-gate" "inspect/nostr-gate" "test/wm-seats-test" "inspect/remote-gate"
     "test/wm-resize-rfb-test" "test/wm-sound-test" "test/mixer-desk-test" "test/nostr-bot-test"
     "inspect/audio-gate" "inspect/mic-gate" "inspect/record-gate" "inspect/hearing-gate"
-    "inspect/site-gate" "test/desk-test" "test/i420-test" "test/term-render-test"
+    "inspect/site-gate" "test/desk-test" "test/i420-test" "test/yuv-apps-test" "test/term-render-test"
     "test/term-scrollback-test" "test/term-apps-test" "test/wm-test" "test/login-link-test"
     "test/send-login-link-test")
   "Scripts, relative to the repo, without .lisp.  Each exits 0 only if all its checks passed.")

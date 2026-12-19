@@ -121,8 +121,13 @@
    So: the column map is computed ONCE per blit rather than per pixel, and each destination
    row is built once and then REPLACEd for the rows that repeat it — at an integer scale that
    is one row of work for SCALE rows of output, and the copies are memcpy.  The generation is
-   touched once at the end, which is what it means: this framebuffer changed."
-  (declare (optimize (speed 3) (safety 0)))
+   touched once at the end, which is what it means: this framebuffer changed.
+
+   A non-:XRGB framebuffer on either side goes through GLASS:FB-BLIT-SCALED-CLIPPED, the same
+   shape plane by plane."
+  (unless (and (eq (glass:fb-format src) :xrgb) (eq (glass:fb-format dst) :xrgb))
+    (return-from blit-fb-scaled (glass:fb-blit-scaled-clipped dst src ox oy scale)))
+  (locally (declare (optimize (speed 3) (safety 0)))
   (let* ((sw (glass:fb-width src)) (sh (glass:fb-height src))
          (spx (glass:fb-pixels src)) (dpx (glass:fb-pixels dst))
          (dw (glass:fb-width dst)) (dh (glass:fb-height dst))
@@ -161,7 +166,7 @@
                       (setf (aref row i) (aref spx (+ srow (aref cols i))))))
                   (setf last-sy sy))
                 (replace dpx row :start1 (+ (* dy dw) dx0) :end1 (+ (* dy dw) dx1)))))))
-      (glass:fb-touch dst)))
+      (glass:fb-touch dst))))
   dst)
 
 

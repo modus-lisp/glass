@@ -1002,7 +1002,9 @@ its bytes would land in the middle of a rect."
                               (framed nil)
                               (sent (let ((*tx* tx))
                                       (handler-case (multiple-value-bind (any pixels)
-                                                        (send-update client fb s req region copy)
+                                                        ;; an :I420 desk: its X8R8G8B8 view, the
+                                                        ;; region converted first (FB-XRGB-VIEW)
+                                                        (send-update client (fb-xrgb-view fb region) s req region copy)
                                                       (setq framed pixels)
                                                       any)
                                         (error (e)

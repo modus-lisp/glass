@@ -514,7 +514,17 @@
 (defun blit-mono (fb cov gw gh ox oy fg)
   "Blend coverage COV (gw x gh, in 4096ths: %COV12) in colour FG at (OX,OY), gamma-correct in
    integers, as glass's FB-TEXT does: in double floats every intermediate is a heap object on
-   modus, and a cell cost milliseconds on a Pi Zero."
+   modus, and a cell cost milliseconds on a Pi Zero.  An :I420 FB blends through GLASS:FB-BLEND."
+  (when (eq (glass:fb-format fb) :i420)
+    (let ((fw (glass:fb-width fb)) (fh (glass:fb-height fb)))
+      (dotimes (yy gh)
+        (let ((yv (+ oy yy)))
+          (when (< -1 yv fh)
+            (dotimes (xx gw)
+              (let ((a (aref cov (+ (* yy gw) xx))) (xv (+ ox xx)))
+                (when (and (> a 0) (< -1 xv fw))
+                  (glass:fb-blend fb xv yv fg a))))))))
+    (return-from blit-mono fb))
   (let ((dpx (glass:fb-pixels fb)) (fw (glass:fb-width fb)) (fh (glass:fb-height fb))
         (lr (aref glass::*srgb->lin12* (ldb (byte 8 16) fg)))
         (lg (aref glass::*srgb->lin12* (ldb (byte 8 8) fg)))
@@ -539,7 +549,21 @@
 
 (defun blit-color (fb rgb alpha gw gh ox oy)
   "Composite a premultiplied-RGB + ALPHA colour glyph (gw x gh) at (OX,OY): the
-   straight-over of premultiplied colour on the existing pixel."
+   straight-over of premultiplied colour on the existing pixel.  In :I420 the same composite is
+   worked out from the pixel FB-GET reads and put with FB-BLEND at full coverage."
+  (when (eq (glass:fb-format fb) :i420)
+    (dotimes (yy gh)
+      (dotimes (xx gw)
+        (let* ((i (+ (* yy gw) xx)) (a (aref alpha i)) (xv (+ ox xx)) (yv (+ oy yy)))
+          (when (plusp a)
+            (let* ((d (glass:fb-get fb xv yv)) (ia (- 255 a)))
+              (flet ((ch (pm dc) (min 255 (+ pm (floor (* dc ia) 255)))))
+                (glass:fb-blend fb xv yv
+                                (logior (ash (ch (aref rgb (* 3 i))       (ldb (byte 8 16) d)) 16)
+                                        (ash (ch (aref rgb (+ (* 3 i) 1)) (ldb (byte 8 8) d)) 8)
+                                        (ch (aref rgb (+ (* 3 i) 2))      (ldb (byte 8 0) d)))
+                                4096)))))))   ; already the composite: its luma, a quarter of its chroma
+    (return-from blit-color fb))
   (let ((dpx (glass:fb-pixels fb)) (fw (glass:fb-width fb)) (fh (glass:fb-height fb)))
     (declare (type (simple-array (unsigned-byte 32) (*)) dpx))
     (dotimes (yy gh)
@@ -637,6 +661,8 @@
 
 (defun blit-image (src ox oy dst)
   "Composite glass fb SRC into DST at (OX,OY)."
+  (unless (and (eq (glass:fb-format src) :xrgb) (eq (glass:fb-format dst) :xrgb))
+    (return-from blit-image (glass:fb-blit-clipped dst src ox oy)))
   (let* ((sw (glass:fb-width src)) (sh (glass:fb-height src)) (sp (glass:fb-pixels src))
          (dp (glass:fb-pixels dst)) (dw (glass:fb-width dst)) (dh (glass:fb-height dst)))
     (declare (type (simple-array (unsigned-byte 32) (*)) sp dp))

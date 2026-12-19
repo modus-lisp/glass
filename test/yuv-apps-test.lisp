@@ -1,0 +1,161 @@
+;;;; test/yuv-apps-test.lisp — the programs that wrote FB-PIXELS for themselves, on an :I420 desk.
+;;;;   sbcl --non-interactive --load test/yuv-apps-test.lisp     (exits 0 iff every check passes)
+;;;; (with glass and scribe findable by ASDF)
+;;;;
+;;;; Each draws the same thing into an :XRGB framebuffer (the reference) and an :I420 one, which
+;;;; is read back through FB-GET.  Copies and magnifications must give the reference's luma
+;;;; exactly; blends (glyphs, the clock's anti-aliasing) are held to a measured bound, because
+;;;; :I420 blends in Y'CbCr where :XRGB blends in linear light.
+
+(require :asdf)
+(handler-bind ((warning #'muffle-warning))
+  (let ((*standard-output* (make-broadcast-stream)))
+    (asdf:load-system :glass/wm)
+    (asdf:load-system :glass/client)))
+
+(defpackage #:glass-yuv-apps-test (:use #:cl))
+(in-package #:glass-yuv-apps-test)
+
+(defvar *fails* 0)
+(defun check (name ok) (format t "~&YUV-APPS ~:[FAIL~;ok  ~] ~a~%" ok name) (unless ok (incf *fails*)))
+
+(defun luma (c) (glass::%rgb-y c))
+(defun yplane (fb x y) (aref (glass:fb-y fb) (+ x (* y (glass:fb-width fb)))))
+(defun luma-stats (ref yuv &optional (x0 0) (y0 0) (x1 (glass:fb-width ref)) (y1 (glass:fb-height ref)))
+  "(values max mean) of |luma(ref) - stored luma(yuv)| over the box."
+  (let ((m 0) (sum 0) (n 0))
+    (loop for y from y0 below y1
+          do (loop for x from x0 below x1
+                   do (let ((d (abs (- (luma (glass:fb-get ref x y)) (yplane yuv x y)))))
+                        (setf m (max m d)) (incf sum d) (incf n))))
+    (values m (if (zerop n) 0 (/ sum n 1.0)))))
+(defun chan-diff (c d) (max (abs (- (ldb (byte 8 16) c) (ldb (byte 8 16) d)))
+                            (abs (- (ldb (byte 8 8) c) (ldb (byte 8 8) d)))
+                            (abs (- (ldb (byte 8 0) c) (ldb (byte 8 0) d)))))
+
+(defun pattern (w h format)
+  "Blocks of colour on a grey: something whose magnification is easy to get wrong."
+  (let ((fb (glass:make-framebuffer w h #x808080 format)))
+    (glass:fb-rect fb 2 2 6 4 #xff0000)
+    (glass:fb-rect fb 9 1 5 7 #x00c040)
+    (glass:fb-rect fb 1 8 12 3 #x2040ff)
+    (glass:fb-put fb 15 10 #xffffff)
+    fb))
+
+;;; ---- the WM's magnified blit (BLIT-FB-SCALED) and FB-BLIT-SCALED-REGION --------------------
+
+(format t "~&== magnified blits~%")
+(dolist (scale '(2 3 3/2))
+  (let ((sx (pattern 17 12 :xrgb)) (sy (pattern 17 12 :i420))
+        (dx (glass:make-framebuffer 64 48 #x101010 :xrgb))
+        (dy (glass:make-framebuffer 64 48 #x101010 :i420)))
+    (glass:with-fb-clip (dx 5 3 40 30) (glass.wm::blit-fb-scaled sx 3 2 dx scale))
+    (glass:with-fb-clip (dy 5 3 40 30) (glass.wm::blit-fb-scaled sy 3 2 dy scale))
+    (check (format nil "BLIT-FB-SCALED x~a, clipped: the reference's luma exactly" scale)
+           (zerop (luma-stats dx dy)))))
+(let ((sx (pattern 17 12 :xrgb)) (sy (pattern 17 12 :i420))
+      (dx (glass:make-framebuffer 40 30 #x101010 :xrgb))
+      (dy (glass:make-framebuffer 40 30 #x101010 :i420)))
+  (glass:fb-blit-scaled-region dx sx 2 3 2 9 7)
+  (glass:fb-blit-scaled-region dy sy 2 3 2 9 7)
+  (check "FB-BLIT-SCALED-REGION x2: the reference's luma exactly" (zerop (luma-stats dx dy)))
+  (check "...and nothing outside the region"
+         (and (= (yplane dy 0 0) (luma #x101010)) (= (yplane dy 39 29) (luma #x101010))))
+  (check "...colour in a block well inside a rectangle"
+         (<= (chan-diff (glass:fb-get dy 8 7) #xff0000) 6)))
+(let ((sx (pattern 17 12 :xrgb)) (sy (pattern 17 12 :i420))
+      (dx (glass:make-framebuffer 40 30 #x101010 :xrgb))
+      (dy (glass:make-framebuffer 40 30 #x101010 :i420)))
+  (glass:fb-blit-scaled dx sx 1 1 2)
+  (glass:fb-blit-scaled dy sy 1 1 2)
+  (check "FB-BLIT-SCALED x2 :I420 (row path): the reference's luma exactly" (zerop (luma-stats dx dy))))
+
+;;; ---- mixed formats: an :XRGB program on an :I420 desk -------------------------------------
+
+(format t "~&== :XRGB into :I420~%")
+(let ((sx (pattern 17 12 :xrgb))
+      (dx (glass:make-framebuffer 30 20 #x101010 :xrgb))
+      (dy (glass:make-framebuffer 30 20 #x101010 :i420)))
+  (glass:fb-blit-clipped dx sx 5 3)
+  (glass:fb-blit-clipped dy sx 5 3)
+  (check "FB-BLIT-CLIPPED :XRGB into :I420: the reference's luma exactly" (zerop (luma-stats dx dy)))
+  (check "...colour inside a block of one colour" (<= (chan-diff (glass:fb-get dy 8 6) #xff0000) 6))
+  (glass.wm::blit-fb sx 4 4 dy)
+  (check "BLIT-FB (the WM's) takes mixed formats too" (= (yplane dy 6 6) (luma #xff0000))))
+
+;;; ---- FB-XRGB-VIEW: what the RFB encoder reads ---------------------------------------------
+
+(format t "~&== the RFB encoder's view~%")
+(let* ((fb (pattern 17 12 :i420)) (v (glass:fb-xrgb-view fb)) (ok t))
+  (check "an :XRGB view of the same size" (and (eq (glass:fb-format v) :xrgb) (= (glass:fb-width v) 17)))
+  (dotimes (y 12) (dotimes (x 17) (unless (= (glass:fb-get v x y) (glass:fb-get fb x y)) (setf ok nil))))
+  (check "its pixels are FB-GET's" ok)
+  (glass:fb-rect fb 0 0 4 4 #x00ffff)
+  (let ((v2 (glass:fb-xrgb-view fb '(0 0 2 2))))
+    (check "the same view again" (eq v v2))
+    (check "the region converted" (= (glass:fb-get v 1 1) (glass:fb-get fb 1 1)))
+    (check "outside it, not yet" (/= (glass:fb-get v 3 3) (glass:fb-get fb 3 3)))
+    (glass:fb-xrgb-view fb '(0 0 17 12))
+    (check "...until it is named" (= (glass:fb-get v 3 3) (glass:fb-get fb 3 3))))
+  (glass:fb-resize fb 20 14)
+  (check "a new size, a new view converted whole"
+         (let ((v3 (glass:fb-xrgb-view fb '(0 0 1 1))))
+           (and (= (glass:fb-width v3) 20) (= (glass:fb-get v3 19 13) (glass:fb-get fb 19 13)))))
+  (let ((x (glass:make-framebuffer 4 4 0 :xrgb))) (check ":XRGB is its own view" (eq x (glass:fb-xrgb-view x)))))
+
+;;; ---- FB-BLEND ----------------------------------------------------------------------------
+
+(format t "~&== FB-BLEND~%")
+(let ((dx (glass:make-framebuffer 8 8 #x202020 :xrgb)) (dy (glass:make-framebuffer 8 8 #x202020 :i420)))
+  (dotimes (y 4) (dotimes (x 4) (glass:fb-blend dx (+ 2 x) (+ 2 y) #xe0e040 4096) (glass:fb-blend dy (+ 2 x) (+ 2 y) #xe0e040 4096)))
+  (check "full coverage: the colour's luma" (= (yplane dy 3 3) (luma #xe0e040)))
+  (check "a 2x2 block all covered takes the colour" (<= (chan-diff (glass:fb-get dy 2 2) #xe0e040) 6))
+  (glass:fb-blend dy 0 0 #xffffff 2048)
+  (check "half coverage: luma half way" (<= (abs (- (yplane dy 0 0) (round (+ (luma #x202020) (luma #xffffff)) 2))) 1))
+  (glass:fb-blend dy 99 0 #xffffff 4096)
+  (check "out of bounds: nothing" t))
+
+;;; ---- the terminal ------------------------------------------------------------------------
+
+(format t "~&== the terminal~%")
+(flet ((term (format)
+         (let* ((glass:*default-fb-format* format)
+                (tm (glass-term::make-terminal :cols 20 :rows 3 :ppem 14 :pty (lambda (s) s) :nerd-font nil)))
+           (loop for c across (format nil "Hello, ~c[31mred~c[0m world" #\Esc #\Esc)
+                 do (glass-term::feed-cp tm (char-code c)))
+           (glass-term::render tm)
+           (glass-term::terminal-fb tm))))
+  (let ((rx (term :xrgb)) (ry (term :i420)))
+    (check "the terminal's surface is :I420 on an :I420 desk" (eq (glass:fb-format ry) :i420))
+    (multiple-value-bind (m mean) (luma-stats rx ry)
+      (format t "~&    terminal luma: max diff ~d, mean ~,2f~%" m mean)
+      (check "its glyphs track the reference (mean luma diff < 3)" (< mean 3))
+      (check "it drew something" (> (count-if (lambda (v) (> v 120)) (glass:fb-y ry)) 50))))
+  (let ((dx (glass:make-framebuffer 30 20 0 :xrgb)) (dy (glass:make-framebuffer 30 20 0 :i420)))
+    (glass-term::blit-image (pattern 17 12 :xrgb) 3 2 dx)
+    (glass-term::blit-image (pattern 17 12 :i420) 3 2 dy)
+    (check "BLIT-IMAGE (a sixel) :I420: the reference's luma" (zerop (luma-stats dx dy)))))
+
+;;; ---- the station clock -------------------------------------------------------------------
+
+(format t "~&== the station clock~%")
+(flet ((clock (format)
+         (let* ((fb (glass:make-framebuffer 160 160 0 format)) (boxes 0))
+           (multiple-value-bind (a b dirty-p)
+               (glass.desk::station-clock-app fb :damage (lambda (&rest box) (declare (ignore box)) (incf boxes)))
+             (declare (ignore a b))
+             (funcall dirty-p))
+           (values fb boxes))))
+  (multiple-value-bind (rx nx) (clock :xrgb)
+    (multiple-value-bind (ry ny) (clock :i420)
+      (check "an :I420 clock reports its damage as the :XRGB one does" (= nx ny))
+      (multiple-value-bind (m mean) (luma-stats rx ry)
+        (format t "~&    clock luma: max diff ~d, mean ~,2f~%" m mean)
+        ;; the same X8R8G8B8 drawing converted: luma exact, but for a second hand that moved
+        ;; between the two runs (the clock reads the wall clock)
+        (check "the dial is the reference's (mean luma diff < 1)" (< mean 1)))
+      (check "the face is white in the middle of a quadrant"
+             (<= (chan-diff (glass:fb-get ry 110 50) (glass:fb-get rx 110 50)) 8)))))
+
+(format t "~&YUV-APPS: ~:[~d FAILED~;all passed~]~%" (zerop *fails*) *fails*)
+(uiop:quit (if (zerop *fails*) 0 1))
