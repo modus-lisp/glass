@@ -522,6 +522,11 @@ would not have to visit every call site in the tree."
       (cond
         ((and (eq (fb-format dst) :i420) (eq (fb-format src) :xrgb))
          (fb-xrgb-rect-i420 dst src dx dy x0 y0 x1 y1))
+        ((and (eq (fb-format dst) :xrgb) (eq (fb-format src) :i420))
+         ;; a Y'CbCr surface (video, a camera) on an X8R8G8B8 desk: each row converted into place
+         (let ((dp (fb-pixels dst)))
+           (loop for ty from y0 below y1
+                 do (fb-i420-row-xrgb src (- ty dy) (- x0 dx) (- x1 x0) dp 1 (+ (* ty tw) x0)))))
         ((not (eq (fb-format dst) (fb-format src)))      ; mixed: converted a pixel at a time
          (loop for ty from y0 below y1
                do (loop for tx from x0 below x1
@@ -554,9 +559,24 @@ would not have to visit every call site in the tree."
 (defun fb-blit-yuv (fb x y w h ys us vs sw sh ystride cstride)
   "A 4:2:0 picture -- planes YS, US, VS of an SW x SH image, rows YSTRIDE and CSTRIDE apart --
    scaled nearest-neighbour into the W x H rectangle at (X,Y) of :I420 framebuffer FB,
-   clipped.  The video path: a decoded frame goes in plane by plane, never through RGB."
+   clipped.  The video path: a decoded frame goes in plane by plane, never through RGB.  An
+   :XRGB FB (a picture shown in an X8R8G8B8 window: a file browser's preview) is converted."
   (declare (type (simple-array (unsigned-byte 8) (*)) ys us vs)
            (type fixnum x y w h sw sh ystride cstride))
+  (unless (eq (fb-format fb) :i420)
+    (let* ((fw (fb-width fb)) (fh (fb-height fb)) (px (fb-pixels fb))
+           (x0 (max 0 x)) (x1 (min fw (+ x w))) (y0 (max 0 y)) (y1 (min fh (+ y h))))
+      (declare (type (simple-array (unsigned-byte 32) (*)) px) (type fixnum fw fh x0 x1 y0 y1))
+      (loop for ty from y0 below y1
+            do (let* ((sy (min (1- sh) (floor (* (- ty y) sh) h)))
+                      (yrow (* sy ystride)) (crow (* (ash sy -1) cstride)))
+                 (loop for tx from x0 below x1
+                       do (let ((sx (min (1- sw) (floor (* (- tx x) sw) w))))
+                            (setf (aref px (+ (* ty fw) tx))
+                                  (%ycc-rgb (aref ys (+ yrow sx)) (aref us (+ crow (ash sx -1)))
+                                            (aref vs (+ crow (ash sx -1))))))))))
+    (fb-touch fb)
+    (return-from fb-blit-yuv fb))
   (let* ((fw (fb-width fb)) (fh (fb-height fb)) (yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb))
          (cw (fb-chroma-width fb))
          (x0 (max 0 x)) (x1 (min fw (+ x w))) (y0 (max 0 y)) (y1 (min fh (+ y h))))
@@ -605,11 +625,19 @@ would not have to visit every call site in the tree."
 ;;; it is shown, and only what changed: a row at a time into a scratch row the platform copies
 ;;; to the screen.  The same BT.601 limited-range matrix as %YCC-RGB, exactly.
 
+(defvar *i420-row-xrgb-hook* nil
+  "A platform's faster FB-I420-ROW-XRGB, or NIL: called with the same arguments, answering true
+   when it did the row (an x64 desk's SSE2 routine).  Every :I420 surface shown on an X8R8G8B8
+   desk or screen goes through FB-I420-ROW-XRGB, so this is the one place a platform speeds up.")
+
 (defun fb-i420-row-xrgb (fb y x0 n out &optional (k 1) (start 0))
   "Pixels X0 .. X0+N-1 of row Y of :I420 framebuffer FB as X8R8G8B8 words into OUT from
    index START, each K times across (a screen K times the desk's density).  OUT, which must
    hold START + N*K words."
   (declare (type fixnum y x0 n k start) (type (simple-array (unsigned-byte 32) (*)) out))
+  (let ((hook *i420-row-xrgb-hook*))
+    (when (and hook (funcall hook fb y x0 n out k start))
+      (return-from fb-i420-row-xrgb out)))
   (let* ((w (fb-width fb)) (yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb))
          (crow (* (ash y -1) (fb-chroma-width fb))) (yrow (* y w)) (o start))
     (declare (type fixnum w crow yrow o) (type (simple-array (unsigned-byte 8) (*)) yp up vp))
@@ -777,6 +805,24 @@ would not have to visit every call site in the tree."
                      do (dotimes (i cn)
                           (setf (aref dup (+ drow i)) (aref sup (+ srow (aref ccols i)))
                                 (aref dvp (+ drow i)) (aref svp (+ srow (aref ccols i)))))))))
+          ((and (eq (fb-format dst) :xrgb) (eq (fb-format src) :i420))
+           ;; each source row the rectangle needs converted once into a scratch row, then
+           ;; magnified by the column map; a row that repeats the last is a copy
+           (let* ((n (- x1 x0)) (sx0 (sx-of x0)) (sn (1+ (- (sx-of (1- x1)) sx0)))
+                  (srow (make-array sn :element-type '(unsigned-byte 32)))
+                  (dp (fb-pixels dst)) (last -1) (built 0))
+             (declare (type fixnum n sx0 sn last built)
+                      (type (simple-array (unsigned-byte 32) (*)) srow dp))
+             (loop for ty of-type fixnum from y0 below y1
+                   for sy of-type fixnum = (sy-of ty)
+                   for drow of-type fixnum = (+ (* ty dw) x0)
+                   do (if (= sy last)
+                          (replace dp dp :start1 drow :end1 (+ drow n) :start2 built)
+                          (progn
+                            (fb-i420-row-xrgb src sy sx0 sn srow)
+                            (dotimes (i n)
+                              (setf (aref dp (+ drow i)) (aref srow (- (sx-of (+ x0 i)) sx0))))
+                            (setq last sy built drow))))))
           (t
            (loop for ty from y0 below y1
                  do (let ((sy (sy-of ty)))

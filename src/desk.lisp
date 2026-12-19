@@ -77,11 +77,12 @@
   "A desktop drawing into FB (the screen, in the desk's own pixels)."
   (%make-desk :fb fb))
 
-(defun desk-register-app (desk label make-fn &key (width 400) (height 300))
-  "Put LABEL on the root menu; choosing it opens a WIDTH x HEIGHT window running MAKE-FN."
+(defun desk-register-app (desk label make-fn &key (width 400) (height 300) format)
+  "Put LABEL on the root menu; choosing it opens a WIDTH x HEIGHT window running MAKE-FN, its
+   surface in FORMAT (:I420 for video; NIL, the desk's)."
   (setf (desk-apps desk)
         (append (remove label (desk-apps desk) :key #'first :test #'string=)
-                (list (list label make-fn width height))))
+                (list (list label make-fn width height format))))
   (when (desk-menu desk) (setf (desk-dirty desk) t))
   label)
 
@@ -117,11 +118,11 @@
       (funcall (second app))
       (setf app nil))
     (when app
-      (destructuring-bind (lbl make-fn w h) app
+      (destructuring-bind (lbl make-fn w h &optional format) app
         (let* ((sw (glass:fb-width (desk-fb desk))) (sh (glass:fb-height (desk-fb desk)))
                (w (min w (- sw (* 2 *border*))))
                (h (min h (- sh *title-h* (* 2 *border*))))
-               (fb (glass:make-framebuffer w h))
+               (fb (glass:make-framebuffer w h glass:+black+ (or format glass:*default-fb-format*)))
                (n (desk-cascade desk))
                (x (+ *border* (mod (* n 24) (max 1 (- sw w (* 2 *border*))))))
                (y (+ *title-h* *border* (mod (* n 24) (max 1 (- sh h *title-h* (* 2 *border*)))))))
@@ -291,7 +292,7 @@
 
 (defun %blit (dst src dx dy)
   "SRC into DST at (DX,DY), clipped, a row at a time."
-  (unless (eq (glass:fb-format dst) :xrgb)
+  (unless (and (eq (glass:fb-format dst) :xrgb) (eq (glass:fb-format src) :xrgb))
     (return-from %blit (glass:fb-blit-clipped dst src dx dy)))
   (let* ((sw (glass:fb-width src)) (sh (glass:fb-height src))
          (clip (glass:fb-clip dst))

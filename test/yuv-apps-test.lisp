@@ -120,6 +120,68 @@
   (check "...a red 2x2 block is red" (<= (chan-diff (glass:fb-get dy 10 4) #xff0000) 6))
   (check "...and clipped (nothing past it)" (= (yplane dy 19 15) (luma #x101010))))
 
+;;; ---- per-surface formats: a Y'CbCr surface on an X8R8G8B8 desk ------------------------------
+
+(format t "~&== an :I420 surface on an :XRGB desk~%")
+(defun same-as-get (dst src dx dy x0 y0 x1 y1 &optional (scale 1))
+  "Every pixel of DST in the box is SRC's FB-GET at its (magnified) place."
+  (let ((ok t) (sw (glass:fb-width src)) (sh (glass:fb-height src)))
+    (loop for ty from y0 below y1
+          do (loop for tx from x0 below x1
+                   do (let ((sx (min (1- sw) (floor (* (- tx dx) sw) (round (* sw scale)))))
+                            (sy (min (1- sh) (floor (* (- ty dy) sh) (round (* sh scale))))))
+                        (unless (= (glass:fb-get dst tx ty) (glass:fb-get src sx sy)) (setf ok nil)))))
+    ok))
+(let ((src (pattern 17 12 :i420)))
+  (let ((d (glass:make-framebuffer 40 30 #x101010 :xrgb)))
+    (glass:fb-blit-clipped d src 5 3)
+    (check "FB-BLIT-CLIPPED :I420 into :XRGB: FB-GET's pixels" (same-as-get d src 5 3 5 3 22 15))
+    (check "...the rest untouched" (= (glass:fb-get d 0 0) #x101010)))
+  (let ((d (glass:make-framebuffer 40 30 #x101010 :xrgb)))
+    (glass:with-fb-clip (d 6 4 10 8) (glass.wm::blit-fb src 5 3 d))
+    (check "BLIT-FB, clipped: inside the clip" (same-as-get d src 5 3 6 4 16 12))
+    (check "...and nothing outside it" (= (glass:fb-get d 5 3) #x101010)))
+  (dolist (scale '(2 3/2))
+    (let ((d (glass:make-framebuffer 64 48 #x101010 :xrgb)))
+      (glass:with-fb-clip (d 4 3 40 30) (glass.wm::blit-fb-scaled src 3 2 d scale))
+      (check (format nil "BLIT-FB-SCALED x~a :I420 into :XRGB, clipped: FB-GET's pixels" scale)
+             (same-as-get d src 3 2 4 3 (min 44 (+ 3 (round (* 17 scale)))) (min 33 (+ 2 (round (* 12 scale)))) scale))))
+  (let* ((calls 0) (d (glass:make-framebuffer 40 30 0 :xrgb)))
+    (let ((glass:*i420-row-xrgb-hook* (lambda (&rest args) (declare (ignore args)) (incf calls) nil)))
+      (glass:fb-blit-clipped d src 0 0))
+    (check "a platform's row hook is asked for each row (and NIL falls back)"
+           (and (= calls 12) (same-as-get d src 0 0 0 0 17 12)))))
+(let* ((pw 20) (ph 10)
+       (ys (make-array (* pw ph) :element-type '(unsigned-byte 8)))
+       (us (make-array (* 10 5) :element-type '(unsigned-byte 8)))
+       (vs (make-array (* 10 5) :element-type '(unsigned-byte 8)))
+       (dy (glass:make-framebuffer 30 20 0 :i420)) (dx (glass:make-framebuffer 30 20 0 :xrgb)) (ok t))
+  (dotimes (i (length ys)) (setf (aref ys i) (mod (* i 13) 256)))
+  (dotimes (i (length us)) (setf (aref us i) (mod (* i 29) 256) (aref vs i) (mod (* i 71) 256)))
+  ;; 1:1 at an even column: both sample the picture's own chroma, so FB-GET of the :I420 one is
+  ;; exactly what the :XRGB one must hold
+  (glass:fb-blit-yuv dy 2 2 pw ph ys us vs pw ph pw 10)
+  (glass:fb-blit-yuv dx 2 2 pw ph ys us vs pw ph pw 10)
+  (loop for y from 2 below 12
+        do (loop for x from 2 below 22
+                 do (unless (= (glass:fb-get dx x y) (glass:fb-get dy x y)) (setf ok nil))))
+  (check "...and nothing outside it" (= (glass:fb-get dx 1 1) 0))
+  (check "FB-BLIT-YUV into :XRGB (a video preview in an X8R8G8B8 window): the picture's luma" ok))
+(let* ((screen (glass:make-framebuffer 400 300 #x1E2530 :xrgb))
+       (wm (glass.wm:make-wm screen)))
+  (glass.wm:wm-register-app wm "Video" (lambda (fb) (glass:fb-fill fb #xff0000)
+                                         (values nil nil (lambda () nil)))
+                            :width 120 :height 80 :format :i420)
+  (glass.wm:wm-register-app wm "Plain" (lambda (fb) (glass:fb-fill fb #x00ff00) (values nil nil (lambda () nil)))
+                            :width 80 :height 60)
+  (let ((v (glass.wm:wm-open wm "Video")) (p (glass.wm:wm-open wm "Plain")))
+    (glass.wm:wm-tick wm)
+    (check "WM-REGISTER-APP :FORMAT :I420 gives the window an :I420 surface"
+           (eq (glass:fb-format (glass.wm::surf-fb v)) :i420))
+    (check "...and the others the desk's" (eq (glass:fb-format (glass.wm::surf-fb p)) :xrgb))
+    (check "the :I420 window reaches the :XRGB screen red"
+           (<= (chan-diff (glass:fb-get screen (+ (glass.wm::surf-x v) 3) (+ (glass.wm::surf-y v) 70)) #xff0000) 4))))
+
 ;;; ---- FB-BLEND ----------------------------------------------------------------------------
 
 (format t "~&== FB-BLEND~%")

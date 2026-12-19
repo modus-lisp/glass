@@ -257,14 +257,16 @@
    density); the screen's density for one registered :DENSITY-AWARE, whose framebuffer is in
    screen pixels -- it draws text at *DENSITY* times its point size, and is sharp.")
 
-(defun wm-register-app (wm label make-fn &key (width 400) (height 300) density-aware)
+(defun wm-register-app (wm label make-fn &key (width 400) (height 300) density-aware format)
   "Put LABEL on the root menu; choosing it opens a WIDTH x HEIGHT window running MAKE-FN.  WIDTH and
    HEIGHT are POINTS (WM-SET-DENSITY's).  DENSITY-AWARE: MAKE-FN draws in screen pixels (see
    *DENSITY*) and is not magnified; otherwise it draws in points and is, as every app that does not
-   know about density must be."
+   know about density must be.
+   FORMAT, the window's surface: :I420 for what is Y'CbCr already (video, a camera), which the
+   compositor converts once into the screen's format where it shows; NIL for the desk's own."
   (setf (wm-apps wm)
         (append (remove label (wm-apps wm) :key #'first :test #'string=)
-                (list (list label make-fn width height density-aware))))
+                (list (list label make-fn width height density-aware format))))
   label)
 
 (defun wm-set-density (wm d)
@@ -694,14 +696,15 @@
    own -- with the current seat's keys (only: a window appearing on my screen must not take the
    keys from under you).  Placed for the current seat's screen.  Returns the window."
   (when-let (app (find label (wm-apps wm) :key #'first :test #'string=))
-    (destructuring-bind (lbl make-fn w h &optional aware) app
+    (destructuring-bind (lbl make-fn w h &optional aware format) app
       (let* ((d (wm-density wm))
              (scale (if aware 1 d))           ; screen pixels to one of the app's
              (sw (screen-w wm)) (sh (screen-h wm))
              ;; W and H were points: the window on the screen is that times the density
              (w (max 32 (min (* w d) (- sw (* 2 (wm-border))))))
              (h (max 32 (min (* h d) (- sh (wm-titleh) (* 2 (wm-border))))))
-             (fb (glass:make-framebuffer (max 1 (floor w scale)) (max 1 (floor h scale)) glass:+white+))
+             (fb (glass:make-framebuffer (max 1 (floor w scale)) (max 1 (floor h scale)) glass:+white+
+                                         (or format glass:*default-fb-format*)))
              (c (wm-cascade wm))
              (x (max (wm-border) (min (+ 40 c) (- sw w (wm-border)))))
              (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border))))))
