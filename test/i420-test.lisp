@@ -101,6 +101,21 @@
   (check "scaled to fill: corners are the source corners"
          (and (= (luma-of-i420 fb 0 0) (aref ys 0)) (= (luma-of-i420 fb 99 79) (aref ys (1- (* sw sh)))))))
 
+(format t "~&== shown on an X8R8G8B8 screen: FB-I420-ROW-XRGB~%")
+(let ((fb (glass:make-framebuffer 37 9 #x123456 :i420)) (bad 0))
+  (dotimes (k (length (glass:fb-y fb))) (setf (aref (glass:fb-y fb) k) (mod (* k 7) 256)))
+  (dotimes (k (length (glass:fb-u fb)))
+    (setf (aref (glass:fb-u fb) k) (mod (* k 13) 256) (aref (glass:fb-v fb) k) (mod (* k 29) 256)))
+  (dolist (k '(1 2))
+    (dotimes (yy 9)
+      (dolist (x0 '(0 1 5))
+        (let* ((n (- 37 x0)) (out (make-array (* n k) :element-type '(unsigned-byte 32))))
+          (glass:fb-i420-row-xrgb fb yy x0 n out k)
+          (dotimes (i n)
+            (dotimes (j k)
+              (unless (= (aref out (+ (* i k) j)) (glass:fb-get fb (+ x0 i) yy)) (incf bad))))))))
+  (check "a row converts exactly as FB-GET reads it, at 1x and 2x, odd and even starts" (zerop bad)))
+
 (format t "~&== text~%")
 (destructuring-bind (x i) (both 300 60 #x1E2530)
   (dolist (fb (list x i)) (glass:fb-text fb 4 8 "The quick brown fox 0123" :size 16 :color #xFFFFFF)

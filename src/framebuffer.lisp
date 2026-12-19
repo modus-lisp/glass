@@ -588,6 +588,31 @@ would not have to visit every call site in the tree."
     (fb-touch fb)
     fb))
 
+;;; ---- a Y'CbCr framebuffer on an X8R8G8B8 screen ------------------------------
+;;; A desk made :I420 (decoded video, a camera and a video encoder all speak Y'CbCr) on a
+;;; screen that scans out X8R8G8B8 only -- a PC's GOP framebuffer -- is converted once, where
+;;; it is shown, and only what changed: a row at a time into a scratch row the platform copies
+;;; to the screen.  The same BT.601 limited-range matrix as %YCC-RGB, exactly.
+
+(defun fb-i420-row-xrgb (fb y x0 n out &optional (k 1))
+  "Pixels X0 .. X0+N-1 of row Y of :I420 framebuffer FB as X8R8G8B8 words into OUT from
+   index 0, each K times across (a screen K times the desk's density).  OUT, which must
+   hold N*K words."
+  (declare (type fixnum y x0 n k) (type (simple-array (unsigned-byte 32) (*)) out))
+  (let* ((w (fb-width fb)) (yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb))
+         (crow (* (ash y -1) (fb-chroma-width fb))) (yrow (* y w)) (o 0))
+    (declare (type fixnum w crow yrow o) (type (simple-array (unsigned-byte 8) (*)) yp up vp))
+    (dotimes (i n out)
+      (let* ((x (+ x0 i)) (ci (+ crow (ash x -1)))
+             (c (* 298 (- (aref yp (+ yrow x)) 16)))
+             (d (- (aref up ci) 128)) (e (- (aref vp ci) 128))
+             (r (ash (+ c (* 409 e) 128) -8))
+             (g (ash (+ c (* -100 d) (* -208 e) 128) -8))
+             (b (ash (+ c (* 516 d) 128) -8))
+             (px (logior (ash (max 0 (min 255 r)) 16) (ash (max 0 (min 255 g)) 8) (max 0 (min 255 b)))))
+        (declare (type fixnum x ci c d e r g b px))
+        (dotimes (j k) (setf (aref out o) px) (incf o))))))
+
 (defun fb-hline (fb x y w color) (fb-rect fb x y w 1 color))
 (defun fb-vline (fb x y h color) (fb-rect fb x y 1 h color))
 
