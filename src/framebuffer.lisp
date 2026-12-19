@@ -167,7 +167,10 @@ would not have to visit every call site in the tree."
   (%frame-lock nil)                     ; FB-FRAME-LOCK: guards the (damage copy frameno) triple
   ;; :I420 only: an X8R8G8B8 copy, kept up to date a region at a time by FB-XRGB-VIEW, for a
   ;; reader that speaks X8R8G8B8 only (the RFB encoder)
-  (%xrgb-view nil))
+  (%xrgb-view nil)
+  ;; (X Y W H KEY): where a hardware video plane shows through this framebuffer -- painted KEY
+  ;; there, the colour the plane is keyed to -- or NIL.  See *VIDEO-PLANE-HOOK*.
+  (video nil))
 
 ;;; THE TWO LOCKS ARE MADE ON FIRST USE.  A framebuffer used to make both when it was made, and on
 ;;; bare Modus a mutex is a 64-byte cell from a fixed arena that is never given back: every menu,
@@ -364,7 +367,8 @@ would not have to visit every call site in the tree."
           (setf (fb-pixels fb) (%shared-array (* width height) :element-type '(unsigned-byte 32)
                                                               :initial-element (logand fill #xffffff))))
       (setf (fb-width fb) width
-            (fb-height fb) height)
+            (fb-height fb) height
+            (fb-video fb) nil)
       (fb-touch fb)))
   fb)
 
@@ -642,6 +646,60 @@ would not have to visit every call site in the tree."
 ;;; screen that scans out X8R8G8B8 only -- a PC's GOP framebuffer -- is converted once, where
 ;;; it is shown, and only what changed: a row at a time into a scratch row the platform copies
 ;;; to the screen.  The same BT.601 limited-range matrix as %YCC-RGB, exactly.
+
+;;; ---- a hardware video plane ----------------------------------------------------------------------
+;;; Where the display has a plane of its own for video (the T420's sprite: Y'CbCr, scaled by the
+;;; hardware, keyed to a colour of the planes under it), a film need not pass through the desk's
+;;; pixels at all.  The player offers each frame to *VIDEO-PLANE-HOOK*; when it takes it, the
+;;; picture's place in the player's framebuffer is painted the plane's KEY (once, while it stays
+;;; there: FB-VIDEO says where) and not repainted per frame, so no window is dirty for a new frame.
+;;; Whoever copies that framebuffer into another carries FB-VIDEO along (offset), and the window
+;;; manager, drawing a window whose framebuffer has one, tells *VIDEO-PLANE-PLACE-HOOK* where it
+;;; landed on the screen.  Windows over it hide it by covering the key; nothing else is needed.
+
+(defvar *video-plane-hook* nil
+  "NIL, or (lambda (y u v fw fh ystride cstride w h)) offered each I420 frame (FW x FH, planes Y U V
+   with those strides) to be shown W x H: the KEY colour (X8R8G8B8) to paint where it goes when
+   the plane took it, else NIL and the player draws the frame itself.")
+
+(defvar *video-plane-place-hook* nil
+  "NIL, or (lambda (screen-fb x y w h clip key)) told where on SCREEN-FB a framebuffer's FB-VIDEO
+   was drawn: the picture at X Y, W x H, of which CLIP (X Y W H) is the window's part, all in
+   SCREEN-FB's pixels, and KEY as SCREEN-FB holds it there (FB-GET-KEYED).")
+
+(defun fb-video-keyed-p (fb x y w h key)
+  "Whether FB already shows the plane at X Y W H with KEY: FB-VIDEO says so, and the pixels there
+   are still the key (a menu or a mat drawn over the place since would have changed them)."
+  (let ((v (fb-video fb)))
+    (and v (= (first v) x) (= (second v) y) (= (third v) w) (= (fourth v) h) (eql (fifth v) key)
+         ;; a 17 x 17 grid over it, edges included: what covers a part of it worth seeing is seen
+         (let ((k (fb-get-keyed fb key)))
+           (loop for j from 0 to 16
+                 always (let ((py (+ y (floor (* j (1- h)) 16))))
+                          (loop for i from 0 to 16
+                                always (eql (fb-get fb (+ x (floor (* i (1- w)) 16)) py) k))))))))
+
+(defvar *keyed-i420* (cons nil nil) "(KEY . what an :I420 framebuffer reads back for it).")
+
+(defun fb-get-keyed (fb key)
+  "What FB-GET reads back where KEY was painted with FB-RECT (on whole 2 x 2 blocks): KEY itself in
+   X8R8G8B8, its round trip through Y'CbCr in an :I420 framebuffer."
+  (if (eq (fb-format fb) :i420)
+      (let ((c *keyed-i420*))
+        (if (eql (car c) key)
+            (cdr c)
+            (let ((k (fb-get (make-framebuffer 2 2 key :i420) 0 0)))
+              (setq *keyed-i420* (cons key k))
+              k)))
+      key))
+
+(defun fb-show-video (fb x y w h key)
+  "Paint FB's X Y W H with KEY for the plane, unless it shows it there already; record it in
+   FB-VIDEO.  True when pixels changed."
+  (unless (fb-video-keyed-p fb x y w h key)
+    (fb-rect fb x y w h key)
+    (setf (fb-video fb) (list x y w h key))
+    t))
 
 (defvar *i420-row-xrgb-hook* nil
   "A platform's faster FB-I420-ROW-XRGB, or NIL: called with the same arguments, answering true

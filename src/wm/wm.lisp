@@ -557,8 +557,19 @@
         (blit-fb (cdr band) x (+ y (car band)) fb))
       (blit-fb dfb x y fb)))
 
+(defun %place-video (s fb cx cy)
+  "S's framebuffer shows a hardware video plane (GLASS:FB-VIDEO): tell the platform where, in FB."
+  (let ((v (glass:fb-video (surf-fb s))) (hook glass:*video-plane-place-hook*))
+    (when (and v hook)
+      (destructuring-bind (x y w h key) v
+        (let ((k (surf-scale s)))
+          (ignore-errors
+           (funcall hook fb (+ cx (round (* x k))) (+ cy (round (* y k))) (round (* w k)) (round (* h k))
+                    (list cx cy (surf-cw s) (surf-ch s)) (glass:fb-get-keyed (surf-fb s) key))))))))
+
 (defun draw-surface (wm s fb)
   (let ((cx (sx s)) (cy (sy s)))
+    (%place-video s fb cx cy)
     (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s)
               (lambda ()
                 (let ((c (and (= (surf-scale s) 1) (ignore-errors (surf-screen-copy wm s fb))))
@@ -654,14 +665,27 @@
   (dolist (seat (wm-seats wm))
     (when (composited-p seat) (seat-damage seat (seat-window-box seat s)))))
 
+(defun damage-content-part (wm s box)
+  "S repainted BOX (X Y W H, its own pixels) and nothing else: damage that on every watched seat."
+  (dolist (seat (wm-seats wm))
+    (when (composited-p seat)
+      (let ((*seat* seat) (k (surf-scale s)))
+        (destructuring-bind (x y w h) box
+          (let ((b (box-intersect (list (+ (sx s) (floor (* x k))) (+ (sy s) (floor (* y k)))
+                                        (ceiling (* w k)) (ceiling (* h k)))
+                                  (window-box s))))
+            (when b (seat-damage seat b))))))))
+
 (defun wm-tick (wm)
   "Poll every window once and repaint what changed on every seat that is watched.  Returns T if
-   it painted."
+   it painted.  A window's DIRTY-P may answer the box it repainted, (X Y W H) in its own pixels,
+   for only that to be drawn again (a film's controls, not the whole player)."
   (when (rack-p wm) (rack-tick wm))
   (dolist (s (wm-surfaces wm))
     (handler-case
-        (let ((dp (surf-dirty-p s)))
-          (when (or (null dp) (funcall dp)) (damage-content wm s))
+        (let* ((dp (surf-dirty-p s)) (d (or (null dp) (funcall dp))))
+          (cond ((and (consp d) (= (length d) 4) (every #'integerp d)) (damage-content-part wm s d))
+                (d (damage-content wm s)))
           (setf (surf-err-count s) 0))
       (error (e) (note-surface-error wm s e))))
   (let ((*copy-round* (incf *tick-round*)) (painted nil))

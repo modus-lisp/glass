@@ -701,8 +701,9 @@
                               (when show (ignore-errors (funcall show (cdr want)))))))))
                     (let* ((now (get-internal-real-time))
                            (look (>= now hidden-next))
+                           ;; Music's answer kept as it is: T, or the box warp repainted
                            (changed (list (cons :music (and dirty-p (or look (eq tab :music))
-                                                            (funcall dirty-p) t))
+                                                            (funcall dirty-p)))
                                           (cons :stations (radio-panel-dirty-p panel)))))
                       (when look
                         (setf hidden-next (+ now (floor (* *media-hidden-look* internal-time-units-per-second)))))
@@ -721,12 +722,27 @@
                         (unless (eq want theater)
                           (setf theater want shown nil)
                           (fit tab (max 1 (- (glass:fb-height fb) (if theater 0 th))))))
-                      (cond ((not (eq shown tab))
-                             (unless theater (%media-tabs fb tab keys))
-                             (glass:fb-blit-clipped fb (part-fb tab) 0 (if theater 0 th))
-                             (setf shown tab)
-                             t)
-                            ((cdr (assoc tab changed)) (glass:fb-blit-clipped fb (part-fb tab) 0 (if theater 0 th)) t))))
+                      (flet ((copy-in (&optional box)
+                               ;; the part -- only BOX (X Y W H) of it when the part said that was
+                               ;; all it repainted -- and where a video plane shows through it
+                               ;; (GLASS:FB-VIDEO).  The box in this window's pixels, or T.
+                               (let ((pfb (part-fb tab)) (dy (if theater 0 th)))
+                                 (if box
+                                     (destructuring-bind (bx by bw bh) box
+                                       (glass:with-fb-clip (fb bx (+ by dy) bw bh)
+                                         (glass:fb-blit-clipped fb pfb 0 dy)))
+                                     (glass:fb-blit-clipped fb pfb 0 dy))
+                                 (setf (glass:fb-video fb)
+                                       (let ((v (glass:fb-video pfb)))
+                                         (and v (list* (first v) (+ dy (second v)) (cddr v)))))
+                                 (if box (list (first box) (+ dy (second box)) (third box) (fourth box)) t))))
+                        (let ((ch (cdr (assoc tab changed))))
+                          (cond ((not (eq shown tab))
+                                 (unless theater (%media-tabs fb tab keys))
+                                 (copy-in)
+                                 (setf shown tab)
+                                 t)
+                                (ch (copy-in (and (consp ch) (= (length ch) 4) ch))))))))
                   nil
                   (lambda ()
                     (unwind-protect (when close-fn (funcall close-fn))
