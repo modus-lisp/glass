@@ -103,6 +103,23 @@
            (and (= (glass:fb-width v3) 20) (= (glass:fb-get v3 19 13) (glass:fb-get fb 19 13)))))
   (let ((x (glass:make-framebuffer 4 4 0 :xrgb))) (check ":XRGB is its own view" (eq x (glass:fb-xrgb-view x)))))
 
+;;; ---- FB-PUT-RGB8: a scribe/gesso canvas ----------------------------------------------------
+
+(format t "~&== FB-PUT-RGB8~%")
+(let* ((pw 13) (ph 9)
+       (px (make-array (* 3 pw ph) :element-type '(unsigned-byte 8)))
+       (dx (glass:make-framebuffer 20 16 #x101010 :xrgb)) (dy (glass:make-framebuffer 20 16 #x101010 :i420)))
+  (dotimes (i (length px)) (setf (aref px i) (mod (* i 37) 256)))
+  (dotimes (j 4) (dotimes (i 4) (let ((o (* 3 (+ (* (+ 4 j) pw) (+ 6 i)))))
+                                  (setf (aref px o) 255 (aref px (+ o 1)) 0 (aref px (+ o 2)) 0))))
+  (glass:fb-put-rgb8 dx px pw ph 3 -1)
+  (glass:fb-put-rgb8 dy px pw ph 3 -1)
+  (check "FB-PUT-RGB8 :XRGB: the bytes packed"
+         (let ((o (* 3 (+ (* 2 pw) 1)))) (= (glass:fb-get dx 4 1) (logior (ash (aref px o) 16) (ash (aref px (1+ o)) 8) (aref px (+ 2 o))))))
+  (check "FB-PUT-RGB8 :I420: the reference's luma exactly" (zerop (luma-stats dx dy)))
+  (check "...a red 2x2 block is red" (<= (chan-diff (glass:fb-get dy 10 4) #xff0000) 6))
+  (check "...and clipped (nothing past it)" (= (yplane dy 19 15) (luma #x101010))))
+
 ;;; ---- FB-BLEND ----------------------------------------------------------------------------
 
 (format t "~&== FB-BLEND~%")

@@ -679,6 +679,49 @@ would not have to visit every call site in the tree."
     (fb-touch dst)
     dst))
 
+(defun fb-put-rgb8 (fb px pw ph &optional (dx 0) (dy 0))
+  "A PW x PH canvas of row-major R,G,B bytes PX (scribe's and gesso's) into FB at (DX,DY),
+   clipped to FB, in either format: packed into words in :XRGB; in :I420 luma a pixel at a
+   time and each chroma sample the mean of its block's pixels from the canvas."
+  (declare (type (simple-array (unsigned-byte 8) (*)) px) (type fixnum pw ph dx dy))
+  (let* ((fw (fb-width fb)) (fh (fb-height fb))
+         (x0 (max 0 dx)) (x1 (min fw (+ dx pw))) (y0 (max 0 dy)) (y1 (min fh (+ dy ph))))
+    (declare (type fixnum fw fh x0 x1 y0 y1))
+    (when (and (< x0 x1) (< y0 y1))
+      (flet ((at (x y) (* 3 (+ (* (- y dy) pw) (- x dx)))))
+        (declare (inline at))
+        (if (eq (fb-format fb) :i420)
+            (let ((yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb)) (cw (fb-chroma-width fb)))
+              (declare (type (simple-array (unsigned-byte 8) (*)) yp up vp) (type fixnum cw))
+              (loop for y of-type fixnum from y0 below y1
+                    do (loop for x of-type fixnum from x0 below x1
+                             do (let ((o (at x y)))
+                                  (setf (aref yp (+ (* y fw) x))
+                                        (+ 16 (ash (+ (* 66 (aref px o)) (* 129 (aref px (+ o 1)))
+                                                      (* 25 (aref px (+ o 2))) 128) -8))))))
+              (loop for cy of-type fixnum from (ash y0 -1) below (ash (1+ y1) -1)
+                    do (loop for cx of-type fixnum from (ash x0 -1) below (ash (1+ x1) -1)
+                             do (let ((r 0) (g 0) (b 0) (n 0))
+                                  (declare (type fixnum r g b n))
+                                  (loop for y of-type fixnum from (max y0 (* 2 cy)) below (min y1 (+ 2 (* 2 cy)))
+                                        do (loop for x of-type fixnum from (max x0 (* 2 cx)) below (min x1 (+ 2 (* 2 cx)))
+                                                 do (let ((o (at x y)))
+                                                      (incf r (aref px o)) (incf g (aref px (+ o 1)))
+                                                      (incf b (aref px (+ o 2))) (incf n))))
+                                  (let ((c (logior (ash (floor r n) 16) (ash (floor g n) 8) (floor b n))))
+                                    (setf (aref up (+ (* cy cw) cx)) (%rgb-u c)
+                                          (aref vp (+ (* cy cw) cx)) (%rgb-v c)))))))
+            (let ((dp (fb-pixels fb)))
+              (declare (type (simple-array (unsigned-byte 32) (*)) dp))
+              (loop for y of-type fixnum from y0 below y1
+                    do (loop for x of-type fixnum from x0 below x1
+                             do (let ((o (at x y)))
+                                  (setf (aref dp (+ (* y fw) x))
+                                        (logior (ash (aref px o) 16) (ash (aref px (+ o 1)) 8)
+                                                (aref px (+ o 2))))))))))))
+  (fb-touch fb)
+  fb)
+
 ;;; ---- magnifying in Y'CbCr ----------------------------------------------------
 
 (defun fb-blit-scaled-clipped (dst src ox oy scale)
