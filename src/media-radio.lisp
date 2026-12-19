@@ -36,7 +36,7 @@
 
 (in-package #:glass.desk)
 
-(export '(*default-stations* *media-import* media-stations media-stations-file *radio-tuner*
+(export '(*default-stations* *media-import* media-show media-stations media-stations-file *radio-tuner*
           tuner-player tuner-station tuner-note radio-panel panel-stations panel-page panel-rows))
 
 ;;; ---- spool and the mixer, by name ------------------------------------------------------------
@@ -512,6 +512,31 @@
    *MEDIA-ROOT* -- or NIL.  When set, Media's tab strip ends in a square + that calls it.  Nothing
    is told when the files arrive: the Music, Pictures and Documents tabs re-read their folders.")
 
+(defvar *media-show* nil
+  "(KEY . PATH): a file MEDIA-SHOW was asked to bring up, for the Media window to take on its next
+   look -- its tab KEY shown, a folder tab opened on PATH.  NIL when nothing is waiting.")
+
+(defun %media-types (name)
+  "The extensions a folder tab lists -- *PICTURE-TYPES* or *DOCUMENT-TYPES*, found by NAME, as the
+   tabs themselves are: NIL without that tab's system."
+  (let ((s (find-symbol name "GLASS.DESK")))
+    (and s (boundp s) (symbol-value s))))
+
+(defun media-show (path)
+  "Bring the file at PATH up in Media, from elsewhere (a file manager's Open): the tab that shows
+   its kind -- Pictures for what pigment decodes, Documents for what folio reads, Music for what
+   warp's player plays -- comes forward, a folder tab opened on PATH (the player is the caller's to
+   start: it is the library's, not the window's).  Answers the tab's key, or NIL for a file none of
+   them takes.  The window takes it on its next look, so a Media not open yet shows it once opened."
+  (let* ((type (string-downcase (or (pathname-type (pathname path)) "")))
+         (playable (let ((f (and (%warp-media-p) (find-symbol "PLAYABLE-P" "WARP-MEDIA"))))
+                     (and f (fboundp f) (ignore-errors (funcall f path)))))
+         (key (cond ((member type (%media-types "*PICTURE-TYPES*") :test #'string=) :pictures)
+                    ((member type (%media-types "*DOCUMENT-TYPES*") :test #'string=) :documents)
+                    (playable :music))))
+    (when key (setf *media-show* (cons key path)))
+    key))
+
 (defun %media-strip-share (w)
   "How much of a strip W wide the tabs share: all of it, or all but the + square at the right."
   (if *media-import* (max 1 (- w *media-tab-h*)) w))
@@ -608,11 +633,12 @@
         (labels ((part (key)
                    (let ((cell (cdr (assoc key lazy))))
                      (or (cdr cell)
-                         (setf (cdr cell) (multiple-value-bind (k p d c x r tp sel dg fs dt)
+                         (setf (cdr cell) (multiple-value-bind (k p d c x r tp sel dg fs dt sh)
                                                           (funcall (%media-lazy-fn key) (car cell))
                                             (declare (ignore c tp sel dg))
                                             ;; ON-KEY ON-POINTER DIRTY-P CLOSE-FN RESIZE-FN FULLSCREEN-P DETAIL-FN
-                                            (list k p d x r fs dt))))))
+                                            ;; SHOW-FN
+                                            (list k p d x r fs dt sh))))))
                  (part-fb (key)
                    (case key (:music music) (:stations stations) (t (cadr (assoc key lazy))))))
           (values (lambda (down keysym)
@@ -649,6 +675,15 @@
                     ;; warp's whole pass (its layout re-derived and diffed), about 1 ms on a Mac and
                     ;; several on a phone; made every frame behind Stations it held the main thread --
                     ;; the speaker's loop -- 500-900 ms of each second, and the radio broke up.
+                    ;; a file MEDIA-SHOW brought: its tab forward, a folder tab opened on it
+                    (let ((want *media-show*))
+                      (when want
+                        (setf *media-show* nil)
+                        (when (member (car want) keys)
+                          (setf tab (car want) shown nil)
+                          (unless (member tab '(:music :stations))
+                            (let ((show (eighth (part tab))))
+                              (when show (ignore-errors (funcall show (cdr want)))))))))
                     (let* ((now (get-internal-real-time))
                            (look (>= now hidden-next))
                            (changed (list (cons :music (and dirty-p (or look (eq tab :music))

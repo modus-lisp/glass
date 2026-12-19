@@ -422,6 +422,28 @@
       (shot fb "pictures-view-400x700.png")
       (funcall close-fn))))
 
+;;; ---- MEDIA-SHOW: a file opened from elsewhere (a file manager's Enter) ----------------------------------
+(check "MEDIA-SHOW: a picture is the Pictures tab's" (eq :pictures (glass.desk:media-show (in "a-sunset.png"))))
+(setf glass.desk::*media-show* nil)
+(check "MEDIA-SHOW: a text file is no tab's, and nothing waits" (and (null (glass.desk:media-show (in "notes.txt")))
+                                                                     (null glass.desk::*media-show*)))
+(let ((glass.desk:*media-root* *root*) (glass.desk::*media-library* nil))
+  (multiple-value-bind (fb on-key on-pointer dirty-p close-fn) (open-media 480 520)
+    (declare (ignore on-key on-pointer))
+    (funcall dirty-p)
+    (glass.desk:media-show (in "trip/cliff.png"))
+    (funcall dirty-p)
+    (let ((pn (first *panels*)))
+      (check "MEDIA-SHOW on an open Media: Pictures comes forward, marked"
+             (and pn (= (glass:fb-get fb 400 34) glass.desk::+ra-on+)))
+      (check "on the file's folder, the file open in the viewer"
+             (and pn (same-dir (glass.desk:pictures-folder pn) (in "trip/"))
+                  (eq :view (glass.desk:pictures-mode pn))
+                  (string= "cliff.png" (glass.desk:pic-entry-name (nth (glass.desk:pictures-index pn)
+                                                                         (glass.desk::folder-files pn))))))
+      (check "and the request is taken once" (null glass.desk::*media-show*)))
+    (funcall close-fn)))
+
 ;;; ---- without a thread: cooperative, one picture a turn ---------------------------------------------------
 (let* ((fb (glass:make-framebuffer 480 484))
        (pn (let ((glass.desk:*pictures-threads* nil)) (glass.desk:make-pictures-panel fb :root (truename *root*)))))

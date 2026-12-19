@@ -37,7 +37,7 @@
 
 (in-package #:glass.desk)
 
-(export '(folder-panel folder-open folder-up folder-panel-press folder-panel-key folder-panel-dirty-p
+(export '(folder-panel folder-open folder-show folder-up folder-panel-press folder-panel-key folder-panel-dirty-p
           folder-panel-pointer
           folder-panel-close folder-path folder-mode folder-index folder-page folder-dirs folder-files
           folder-thumbs folder-views folder-thread folder-listing pic-entry pic-entry-name pic-entry-path
@@ -316,6 +316,17 @@
             (folder-dirs pn) '() (folder-files pn) '() (panel-dirty pn) t)
       (folder-relist pn))
     (folder-path pn)))
+
+(defun folder-show (pn path)
+  "Open PATH's folder and PATH in it, as a tap on its cell would.  T when it is shown; NIL when it
+   is outside the root or not one of the files this panel lists (its type, a hidden name)."
+  (let ((p (ignore-errors (probe-file path))))
+    (when (and p (pathname-name p))
+      (folder-open pn (make-pathname :name nil :type nil :version nil :defaults p))
+      (let ((i (position (file-namestring p) (folder-files pn) :key #'pic-entry-name :test #'string=)))
+        (when (and i (%pic-within-p (folder-root-of pn) (folder-path pn)))
+          (setf (folder-mode pn) :view (folder-index pn) i (panel-dirty pn) t)
+          t)))))
 
 (defun folder-up (pn)
   "The parent folder -- but not past the root, where up is where you already are."
@@ -621,7 +632,8 @@
 
 (defun %folder-app (pn)
   "PN as an application: (values ON-KEY ON-POINTER DIRTY-P COPY-P CLOSE-FN RESIZE-FN TEXT-P
-   SELECTION-FN DRAG-P FULLSCREEN-P) -- no text, no selection.  It draws from its framebuffer's size
+   SELECTION-FN DRAG-P FULLSCREEN-P DETAIL-FN SHOW-FN) -- no text, no selection.  SHOW-FN, of a
+   path, is FOLDER-SHOW (Media's MEDIA-SHOW: a file opened from elsewhere).  It draws from its framebuffer's size
    every time, so a resize is the framebuffer and a redraw.  In THEATER (FOLDER-THEATER-P) a press
    on the left half is Left, on the right half Right; no drag is its own; and it asks to be shown
    full-screen (FULLSCREEN-P, past the contract's nine, read by Media)."
@@ -643,4 +655,5 @@
             nil nil
             (lambda (x y) (declare (ignore x y)) (not (folder-theater-p pn)))
             (lambda () (folder-theater-p pn))
-            (lambda (scale) (folder-detail pn scale)))))
+            (lambda (scale) (folder-detail pn scale))
+            (lambda (path) (folder-show pn path)))))
