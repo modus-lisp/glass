@@ -243,8 +243,8 @@
     (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn)
         (glass.desk:media-app fb)
       (declare (ignore copy-p))
-      (check (format nil "~dx~d: no RESIZE-FN, TEXT-P or SELECTION-FN, as before" w h)
-             (and (null resize-fn) (null text-p) (null selection-fn)))
+      (check (format nil "~dx~d: a RESIZE-FN (Media is resizable), no TEXT-P or SELECTION-FN" w h)
+             (and (functionp resize-fn) (null text-p) (null selection-fn)))
       (values fb on-key on-pointer dirty-p close-fn))))
 
 (let ((glass.desk:*media-root* *root*) (glass.desk::*media-library* nil))
@@ -435,8 +435,8 @@
 ;;; ---- the app on its own -----------------------------------------------------------------------------------
 (let ((fb (glass:make-framebuffer 320 240)))
   (multiple-value-bind (k p d c x r) (glass.desk:pictures-app fb)
-    (check "PICTURES-APP is a desk app too: five values, no RESIZE-FN" (and (functionp k) (functionp p) (functionp d)
-                                                                           (null c) (functionp x) (null r)))
+    (check "PICTURES-APP is a desk app too, resizable" (and (functionp k) (functionp p) (functionp d)
+                                                          (null c) (functionp x) (functionp r)))
     (funcall d) (funcall x)))
 
 (ignore-errors (sb-ext:run-program "/bin/rm" (list "-rf" *base*)))
