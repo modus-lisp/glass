@@ -640,7 +640,17 @@
                                             ;; SHOW-FN
                                             (list k p d x r fs dt sh))))))
                  (part-fb (key)
-                   (case key (:music music) (:stations stations) (t (cadr (assoc key lazy))))))
+                   (case key (:music music) (:stations stations) (t (cadr (assoc key lazy)))))
+                 (fit (key ph)
+                   ;; KEY's part resized to PH rows (the window's width): into or out of THEATER
+                   (let ((pw (glass:fb-width fb)))
+                     (case key
+                       (:music (if music-resize
+                                   (funcall music-resize pw ph)
+                                   (glass:fb-resize music pw ph #x0c0e12)))
+                       (:stations nil)
+                       (t (let ((made (cdr (cdr (assoc key lazy)))))
+                            (when (and made (fifth made)) (funcall (fifth made) pw ph))))))))
           (values (lambda (down keysym)
                     (case tab
                       (:music (when on-key (funcall on-key down keysym)))
@@ -680,6 +690,11 @@
                       (when want
                         (setf *media-show* nil)
                         (when (member (car want) keys)
+                          ;; out of THEATER first, the part it was for back under the strip: the
+                          ;; next look decides it again for the tab coming forward (and sizes it)
+                          (when theater
+                            (fit tab (max 1 (- (glass:fb-height fb) th)))
+                            (setf theater nil))
                           (setf tab (car want) shown nil)
                           (unless (member tab '(:music :stations))
                             (let ((show (eighth (part tab))))
@@ -705,14 +720,7 @@
                                        t)))
                         (unless (eq want theater)
                           (setf theater want shown nil)
-                          (let ((ph (max 1 (- (glass:fb-height fb) (if theater 0 th)))) (pw (glass:fb-width fb)))
-                            (case tab
-                              (:music (if music-resize
-                                          (funcall music-resize pw ph)
-                                          (glass:fb-resize music pw ph #x0c0e12)))
-                              (:stations nil)
-                              (t (let ((made (cdr (cdr (assoc tab lazy)))))
-                                   (when (and made (fifth made)) (funcall (fifth made) pw ph))))))))
+                          (fit tab (max 1 (- (glass:fb-height fb) (if theater 0 th))))))
                       (cond ((not (eq shown tab))
                              (unless theater (%media-tabs fb tab keys))
                              (glass:fb-blit-clipped fb (part-fb tab) 0 (if theater 0 th))
