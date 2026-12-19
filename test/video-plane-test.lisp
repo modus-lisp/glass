@@ -29,6 +29,13 @@
     (check (format nil "~a: a square drawn over it is seen, the key put back" format)
            (glass:fb-show-video fb 20 10 100 60 +key+))
     (check (format nil "~a: a new place is painted" format) (glass:fb-show-video fb 22 12 100 60 +key+))
+    ;; a place running past FB's bottom right (a picture taller than its window): kept as shown
+    (check (format nil "~a: a place past the edge is painted" format) (glass:fb-show-video fb 120 80 160 90 +key+))
+    (check (format nil "~a: ... and then found in place, not painted every frame" format)
+           (not (glass:fb-show-video fb 120 80 160 90 +key+)))
+    (glass:fb-rect fb 180 100 8 8 #x445566)
+    (check (format nil "~a: ... and what covers its visible part is still seen" format)
+           (glass:fb-show-video fb 120 80 160 90 +key+))
     (glass:fb-resize fb 300 200)
     (check (format nil "~a: a resize forgets it" format) (null (glass:fb-video fb)))))
 

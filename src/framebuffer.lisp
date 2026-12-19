@@ -672,12 +672,18 @@ would not have to visit every call site in the tree."
    are still the key (a menu or a mat drawn over the place since would have changed them)."
   (let ((v (fb-video fb)))
     (and v (= (first v) x) (= (second v) y) (= (third v) w) (= (fourth v) h) (eql (fifth v) key)
-         ;; a 17 x 17 grid over it, edges included: what covers a part of it worth seeing is seen
-         (let ((k (fb-get-keyed fb key)))
-           (loop for j from 0 to 16
-                 always (let ((py (+ y (floor (* j (1- h)) 16))))
-                          (loop for i from 0 to 16
-                                always (eql (fb-get fb (+ x (floor (* i (1- w)) 16)) py) k))))))))
+         ;; a 17 x 17 grid over it, edges included: what covers a part of it worth seeing is seen.
+         ;; Only over the part inside FB: a place running past FB's edge (a picture taller than
+         ;; its window) has nothing there to read, and would never be found keyed -- the key
+         ;; painted again, and the whole place damaged, every frame
+         (let* ((k (fb-get-keyed fb key))
+                (x0 (max x 0)) (y0 (max y 0))
+                (cw (- (min (+ x w) (fb-width fb)) x0)) (ch (- (min (+ y h) (fb-height fb)) y0)))
+           (or (<= cw 0) (<= ch 0)
+               (loop for j from 0 to 16
+                     always (let ((py (+ y0 (floor (* j (1- ch)) 16))))
+                              (loop for i from 0 to 16
+                                    always (eql (fb-get fb (+ x0 (floor (* i (1- cw)) 16)) py) k)))))))))
 
 (defvar *keyed-i420* (cons nil nil) "(KEY . what an :I420 framebuffer reads back for it).")
 
