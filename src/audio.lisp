@@ -309,10 +309,16 @@ clicks, and the click is louder than the tone."
   (let* ((n (round (* rate secs)))
          (out (reed:make-pcm16 n))
          (ramp (max 1 (round (* rate 0.005)))))    ; 5 ms
+    ;; the phase kept inside one turn, an exact fraction of it when HZ is an integer: 2 pi hz i / rate
+    ;; grows past 65536 radians after a few seconds, where a sine is slow to reduce exactly (Modus:
+    ;; ~25x, so a 20 s tone stopped the desk for minutes) and the product loses its low bits anyway
     (dotimes (i n out)
-      (let ((env (min 1d0 (/ (min i (- n i 1)) (float ramp 1d0)))))
+      (let ((env (min 1d0 (/ (min i (- n i 1)) (float ramp 1d0))))
+            (turn (if (integerp hz)
+                      (/ (mod (* hz i) rate) (float rate 1d0))
+                      (mod (/ (* (float hz 1d0) i) (float rate 1d0)) 1d0))))
         (setf (aref out i)
-              (round (* amplitude env (sin (/ (* 2 pi hz i) (float rate 1d0))))))))))
+              (round (* amplitude env (sin (* 2 pi turn)))))))))
 
 ;;; ---- mixing one frame ------------------------------------------------------
 
