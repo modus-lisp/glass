@@ -150,7 +150,11 @@ frames gets them without rebuffering; nothing here depends on the number.")
   (mixes '())                       ; every mix composited on this bus, the default first
   (thread nil)
   (running nil)
-  (late 0 :type fixnum))            ; ticks that ran past their deadline
+  (late 0 :type fixnum)             ; ticks that ran past their deadline
+  ;; samples between this mix and the ear: what the speaker has queued, set by whoever feeds it
+  ;; (the desk's loop, each pass).  A player whose clock is the samples it handed the mixer is
+  ;; that far AHEAD of what is heard, and takes it off (warp's Media: a picture 0.4 s early)
+  (output-latency 0 :type fixnum))
 
 ;;; The four slots that moved into the default mix, still answering to their old names.  Same
 ;;; move, and the same reason, as the GLASS-PORT accessors that now delegate to the default SEAT
