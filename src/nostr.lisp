@@ -2605,7 +2605,12 @@ live credential minted for a request nobody made.")
   service-mode                                 ; :THREAD / :HOOK / NIL
   service-thread
   subscription
+  (inboxes '())                                ; the people whose inbox relays were asked for
+  (outbox '())                                 ; %OUT-WRAPs still offered to relays that connect late
   log)
+
+(defstruct (out-wrap (:constructor %make-out-wrap (wrap what urls until)))
+  wrap what urls until)                        ; URLS: the relays it was handed to
 
 (defun nostr-bot-received (bot) (svref (nostr-bot-counts bot) +bot-received+))
 (defun nostr-bot-answered (bot) (svref (nostr-bot-counts bot) +bot-answered+))
@@ -2623,6 +2628,74 @@ live credential minted for a request nobody made.")
          (funcall log msg)
          (progn (format *error-output* "~&[nostr] ~a~%" msg) (finish-output *error-output*))))))
 
+(defparameter *outbox-seconds* 180
+  "How long a DM is still offered to a relay of the bot's that connects after it was sent.")
+
+(defparameter *inbox-relays-max* 4
+  "How many of a person's own inbox relays (kind 10050) the bot joins, beyond those it is on.")
+
+(defvar *inbox-relay-scheme* "wss://" "An inbox relay's url must begin so.  (The test's is ws://.)")
+
+(defun %relay-url= (a b) (string-equal (string-right-trim "/" a) (string-right-trim "/" b)))
+
+(defun %bot-ok-logger (bot what id8)
+  (lambda (relay accepted msg)
+    (%bot-say bot "~a (~a): ~:[REJECTED by~;accepted by~] ~a~@[ — ~a~]"
+              what id8 accepted (ignore-errors (cl-nostr.relay:relay-url relay))
+              (and (stringp msg) (plusp (length msg)) msg))))
+
+(defun %bot-outbox-service (bot)
+  "Hand what was sent lately to every relay that has connected since.  On the owner."
+  (when (nostr-bot-outbox bot)
+    (setf (nostr-bot-outbox bot)
+          (delete-if (lambda (o) (< (out-wrap-until o) (unix-now))) (nostr-bot-outbox bot)))
+    (dolist (relay (cl-nostr.pool:pool-relays (nostr-bot-pool bot)))
+      (when (cl-nostr.relay:relay-connected-p relay)
+        (let ((url (cl-nostr.relay:relay-url relay)))
+          (dolist (o (nostr-bot-outbox bot))
+            (unless (member url (out-wrap-urls o) :test #'string=)
+              (push url (out-wrap-urls o))
+              (let ((wrap (out-wrap-wrap o)) (what (out-wrap-what o)))
+                (cl-nostr.relay:publish
+                 relay wrap
+                 :on-ok (let ((log (%bot-ok-logger bot what (subseq (cl-nostr.event:event-id wrap) 0 8))))
+                          (lambda (accepted msg) (funcall log relay accepted msg))))))))))))
+
+(defun %bot-join-inbox (bot event)
+  "Join up to *INBOX-RELAYS-MAX* of the relays EVENT, somebody's kind 10050, lists."
+  (let ((have (append (nostr-bot-relays bot)
+                      (mapcar #'cl-nostr.relay:relay-url (cl-nostr.pool:pool-relays (nostr-bot-pool bot)))
+                      (cl-nostr.pool:pool-unreachable (nostr-bot-pool bot))))
+        (n 0))
+    (dolist (url (cl-nostr.event:tag-values event "relay") n)
+      (when (>= n *inbox-relays-max*) (return n))
+      (when (and (stringp url) (eql 0 (search *inbox-relay-scheme* url :test #'char-equal))
+                 (not (member url have :test #'%relay-url=)))
+        (push url have)
+        (incf n)
+        (%bot-say bot "joining ~a: an inbox relay of ~a…" url
+                  (subseq (cl-nostr.event:event-pubkey event) 0 8))
+        (ignore-errors (cl-nostr.pool:add-relay (nostr-bot-pool bot) url :wait nil))))))
+
+(defun %bot-find-inbox (bot pubkey)
+  "Ask the bot's relays, once, for the relays PUBKEY reads DMs on (NIP-17, kind 10050), and join
+some when the answer comes: a client looks for DMs there, and the relays this box was given need
+not be among them.  Only somebody this box writes to first, or answers, is asked about; the answer
+arrives in the owner's pump, and what was sent meanwhile follows by the outbox."
+  (unless (member pubkey (nostr-bot-inboxes bot) :test #'string=)
+    (push pubkey (nostr-bot-inboxes bot))
+    (let ((newest nil))
+      (cl-nostr.pool:pool-subscribe
+       (nostr-bot-pool bot)
+       (list (cl-nostr.filter:make-filter :kinds '(10050) :authors (list pubkey) :limit 1))
+       :deliver :pump
+       :on-event (lambda (event relay)
+                   (declare (ignore relay))
+                   (when (and (equal (cl-nostr.event:event-pubkey event) pubkey)
+                              (or (null newest) (> (cl-nostr.event:event-created-at event) newest)))
+                     (setf newest (cl-nostr.event:event-created-at event))
+                     (%bot-join-inbox bot event)))))))
+
 (defun %bot-publish (bot wrap what)
   "Publish WRAP on BOT's relays, and log what each relay did with it: one line per relay that
 answers, saying ACCEPTED or REJECTED with the relay's own reason.  Returns the urls of the relays
@@ -2639,12 +2712,8 @@ arrives -- which is when the owner next pumps (NOSTR-BOT-SERVICE).  WHAT names t
          (live (loop for relay in (cl-nostr.pool:pool-relays pool)
                      when (cl-nostr.relay:relay-connected-p relay)
                        collect (cl-nostr.relay:relay-url relay))))
-    (cl-nostr.pool:pool-publish
-     pool wrap
-     :on-ok (lambda (relay accepted msg)
-              (%bot-say bot "~a (~a): ~:[REJECTED by~;accepted by~] ~a~@[ — ~a~]"
-                        what id8 accepted (ignore-errors (cl-nostr.relay:relay-url relay))
-                        (and (stringp msg) (plusp (length msg)) msg))))
+    (cl-nostr.pool:pool-publish pool wrap :on-ok (%bot-ok-logger bot what id8))
+    (push (%make-out-wrap wrap what live (+ (unix-now) *outbox-seconds*)) (nostr-bot-outbox bot))
     (unless live
       (%bot-say bot "~a (~a): NOT SENT — no relay is connected" what id8))
     live))
@@ -2755,6 +2824,7 @@ is sent the last minutes' DMs once more: an `off' among them must not turn it of
        (%bot-say bot "~(~a~) DENIED ~a… (~:[not authorised~;device: management is allowlist-only~])"
                  verb (subseq sender 0 8) (eq role :device)))
       (t
+       (ignore-errors (%bot-find-inbox bot sender))
        (%bot-tell (nostr-bot-to-bot bot)
                   (list :reply sender reply rumor-at
                         (format nil "~(~a~) reply to ~a… (~(~a~))" verb (subseq sender 0 8)
@@ -2790,6 +2860,7 @@ many messages it handled."
                   (incf n)
                   (ignore-errors (%bot-owner-message bot m))))
           (incf n (or (ignore-errors (cl-nostr.pool:pool-pump (nostr-bot-pool bot) 0)) 0))
+          (ignore-errors (%bot-outbox-service bot))
           (let ((left (/ (- end (get-internal-real-time)) internal-time-units-per-second)))
             (when (<= left 0) (return n))
             (multiple-value-bind (m ok)
@@ -2938,6 +3009,7 @@ still has the generic default, which would name nothing."
             (format *error-output* "~&@@ link: this session has no identity and cannot mint one~%") nil)
            (t
             (let ((url (login-link-url token)))
+              (ignore-errors (%bot-find-inbox bot pubkey))
               (handler-case
                   (if (%bot-publish
                      bot

@@ -119,6 +119,7 @@
              (ignore-errors (bobbin:channel-send *inbox* (cl-nostr.event:event->json wrap) :timeout 1))))
 
 (defvar *replies* '())
+(defvar *stop-relay2* nil)
 (defun take-replies ()
   "Every wrap that has come for the client and unwraps from the box: (plaintext . sender)."
   (loop (multiple-value-bind (json ok) (bobbin:channel-try-receive *inbox*)
@@ -177,6 +178,33 @@
 (check "the stranger got no reply (only `help' and `link' came back)"
        (progn (take-replies) (= 2 (length *replies*))) (length *replies*))
 
+;;; the inbox: a person whose kind 10050 names a relay the bot was not given is written to there,
+;;; and only there does this one read (NIP-17)
+(when *fake*
+  (let* ((port (funcall (find-symbol "FREE-PORT" "CL-NOSTR.FAKE-RELAY")))
+         (relay2 (funcall (find-symbol "START-FAKE-RELAY" "CL-NOSTR.FAKE-RELAY") :port port))
+         (url2 (format nil "ws://127.0.0.1:~d/" port))
+         (guest (cl-nostr.keys:keypair-from-secret (hex-secret)))
+         (pool2 (cl-nostr.pool:make-pool (list url2) :timeout 10))
+         (got nil))
+    (setf glass::*inbox-relay-scheme* "ws://")
+    (glass:refresh-nostr-allow (pub guest))
+    (cl-nostr.pool:pool-publish-sync
+     *client-pool* (cl-nostr.event:build-event guest 10050 "" :tags (list (list "relay" *url*) (list "relay" url2))))
+    (check "SEND-LOGIN-LINK says a relay took it" (glass:send-login-link (pub guest) :bot *bot*))
+    (check "the link is on the relay the owner's kind 10050 names"
+           (drive *wait* (lambda ()
+                           (dolist (w (cl-nostr.pool:fetch-events
+                                       pool2 (list (cl-nostr.filter:make-filter
+                                                    :kinds '(1059) :tags (list (cons "p" (list (pub guest))))))
+                                       :timeout 1)
+                                      got)
+                             (let ((text (ignore-errors (cl-nostr.nip59:unwrap-giftwrap guest w))))
+                               (when (and text (search "code=" text)) (setf got text)))))))
+    (check "  …which the bot joined once" (= 2 (length (cl-nostr.pool:pool-relays (glass::nostr-bot-pool *bot*)))))
+    (cl-nostr.pool:close-pool pool2)
+    (setf *stop-relay2* (lambda () (funcall (find-symbol "STOP-FAKE-RELAY" "CL-NOSTR.FAKE-RELAY") relay2)))))
+
 ;;; stop
 (check "STOP-NOSTR-BOT returns T" (eq t (glass:stop-nostr-bot *bot*)))
 (check "every thread the bot started has ended"
@@ -184,6 +212,7 @@
 (check "it is no longer the session's bot" (null glass:*session-nostr-bot*))
 (check "no owner hook is left behind" (null (assoc *bot* glass:*owner-hooks*)))
 (cl-nostr.pool:close-pool *client-pool*)
+(when *stop-relay2* (funcall *stop-relay2*))
 (when *fake* (funcall (find-symbol "STOP-FAKE-RELAY" "CL-NOSTR.FAKE-RELAY") *fake*))
 (defun threads-named (prefix)
   (remove-if-not (lambda (th) (and (sb-thread:thread-alive-p th)
