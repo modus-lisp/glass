@@ -42,9 +42,12 @@
 
 ;;; ---- the fixture, in /tmp, and never anywhere else ---------------------------
 
-(defparameter *key-fixture* "/tmp/glass-site-gate-key")
-(defparameter *url-fixture* "/tmp/glass-site-gate-url")
-(defparameter *devices-fixture* "/tmp/glass-site-gate-devices")
+;; A name of this run's own: two suites at once on one machine (two CI runs) shared these files, and
+;; each saw the other's codes come and go.
+(defparameter *tmp* (format nil "/tmp/glass-site-gate-~36r" (random (expt 36 8) (make-random-state t))))
+(defparameter *key-fixture* (concatenate 'string *tmp* "-key"))
+(defparameter *url-fixture* (concatenate 'string *tmp* "-url"))
+(defparameter *devices-fixture* (concatenate 'string *tmp* "-devices"))
 
 (defparameter *real-key-file* (namestring (merge-pathnames ".glass/site-key" (user-homedir-pathname))))
 (defparameter *real-url-file* (namestring (merge-pathnames ".glass/site-url" (user-homedir-pathname))))
@@ -114,15 +117,15 @@
         (with-open-file (s *key-fixture* :direction :output :if-exists :supersede)
           (write-line *toy-key* s)))))
 (ok "a missing key file is NIL, not an error"
-    (null (site-key-pubhex :file "/tmp/glass-site-gate-nope")))
+    (null (site-key-pubhex :file (concatenate 'string *tmp* "-nope"))))
 (ok "and so is a file with something that is not 64 hex in it"
-    (progn (with-open-file (s "/tmp/glass-site-gate-junk" :direction :output :if-exists :supersede)
+    (progn (with-open-file (s (concatenate 'string *tmp* "-junk") :direction :output :if-exists :supersede)
              (write-line "not-a-key" s))
-           (null (site-key-pubhex :file "/tmp/glass-site-gate-junk"))))
+           (null (site-key-pubhex :file (concatenate 'string *tmp* "-junk")))))
 (ok "comment lines are skipped, so a key file may say what it is"
-    (progn (with-open-file (s "/tmp/glass-site-gate-cmt" :direction :output :if-exists :supersede)
+    (progn (with-open-file (s (concatenate 'string *tmp* "-cmt") :direction :output :if-exists :supersede)
              (format s "# the site key~%~a~%" *toy-key*))
-           (equal (pubhex-of *toy-key*) (site-key-pubhex :file "/tmp/glass-site-gate-cmt"))))
+           (equal (pubhex-of *toy-key*) (site-key-pubhex :file (concatenate 'string *tmp* "-cmt")))))
 
 ;;; ==============================================================================
 (banner "a versioned PATH, and the gateway host that is actually current")
@@ -232,7 +235,7 @@
     glass:*login-url-base*)
 (ok "a missing memo leaves the link base alone — an image that never published keeps its env"
     (let ((glass:*login-url-base* "https://from-the-launcher.example/k9.html"))
-      (glass:load-site-url :file "/tmp/glass-site-gate-no-memo")
+      (glass:load-site-url :file (concatenate 'string *tmp* "-no-memo"))
       (equal glass:*login-url-base* "https://from-the-launcher.example/k9.html")))
 
 ;;; ==============================================================================
@@ -260,7 +263,7 @@
       (search "UNCHANGED" (glass:site-report pub))))
 
 (ok "no site key is a refusal, not a fallback to some other identity"
-    (let ((glass:*site-key-file* "/tmp/glass-site-gate-nope"))
+    (let ((glass:*site-key-file* (concatenate 'string *tmp* "-nope")))
       (multiple-value-bind (url pub)
           (glass:publish-site (list (cons "/k998.html" "x")) :version "k998"
                               :servers '() :relays '("ws://127.0.0.1:1") :lookup '()
@@ -323,7 +326,7 @@
 
 (dolist (f (list *key-fixture* *url-fixture* *devices-fixture*
                  (concatenate 'string *devices-fixture* ".codes")
-                 "/tmp/glass-site-gate-junk" "/tmp/glass-site-gate-cmt"))
+                 (concatenate 'string *tmp* "-junk") (concatenate 'string *tmp* "-cmt")))
   (ignore-errors (delete-file f)))
 
 (format t "~&~%~a passed, ~a failed~%" *pass* *fail*)

@@ -62,7 +62,10 @@ they end; their values, in order."
 
 ;;; ---- the fixture, in /tmp, and never anywhere else ---------------------------
 
-(defparameter *fixture* "/tmp/glass-nostr-gate-devices")
+;; A name of this run's own: two suites at once on one machine (two CI runs) shared these files, and
+;; each saw the other's codes come and go.
+(defparameter *tmp* (format nil "/tmp/glass-nostr-gate-~36r" (random (expt 36 8) (make-random-state t))))
+(defparameter *fixture* (concatenate 'string *tmp* "-devices"))
 (defparameter *live*
   ;; THE REAL LIVE STORE: wherever GLASS:*ENROLMENT-FILE* defaults to — $GLASS_DEVICE_FILE,
   ;; else ~/.glass-devices.
@@ -1058,7 +1061,13 @@ wherever it matters, because the file is the half that survives a restart."
 (banner "the service, over a real loopback socket")
 ;;; ==============================================================================
 
-(defparameter *port* 15915)     ; not 5915: a gate must never race the desktop's own service
+;; a free one: not 5915, the desktop's own service, and not one that a second suite would want too
+(defparameter *port*
+  (let ((s (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
+    (unwind-protect
+         (progn (sb-bsd-sockets:socket-bind s (sb-bsd-sockets:make-inet-address "127.0.0.1") 0)
+                (nth-value 1 (sb-bsd-sockets:socket-name s)))
+      (sb-bsd-sockets:socket-close s))))
 
 ;; the raw wire, spoken by hand: `nc localhost 5915' has to be a diagnostic, so the bytes are
 ;; asserted rather than only the client library that writes them
@@ -1267,7 +1276,7 @@ wherever it matters, because the file is the half that survives a restart."
 ;;; from in here at all, and an assertion that pretended to would be checking nothing.  A separate
 ;;; SBCL loads plain :glass and reports what packages exist in it.
 
-(defparameter *child-script* "/tmp/glass-nostr-gate-nocrypto.lisp")
+(defparameter *child-script* (concatenate 'string *tmp* "-nocrypto.lisp"))
 ;; The child finds systems where this image did: the directory holding this glass checkout and
 ;; its siblings (glass needs cl-transport, cram ...), not a path on one machine.
 (defparameter *child-tree*
@@ -1357,6 +1366,7 @@ wherever it matters, because the file is the half that survives a restart."
       home-store))
 (ignore-errors (delete-file *fixture*))
 (ignore-errors (delete-file (concatenate 'string *fixture* ".codes")))
+(ignore-errors (delete-file *child-script*))
 
 (format t "~&~%~a passed, ~a failed~%" *pass* *fail*)
 (finish-output)
