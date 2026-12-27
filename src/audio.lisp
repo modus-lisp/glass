@@ -154,7 +154,8 @@ frames gets them without rebuffering; nothing here depends on the number.")
   ;; samples between this mix and the ear: what the speaker has queued, set by whoever feeds it
   ;; (the desk's loop, each pass).  A player whose clock is the samples it handed the mixer is
   ;; that far AHEAD of what is heard, and takes it off (warp's Media: a picture 0.4 s early)
-  (output-latency 0 :type fixnum))
+  (output-latency 0 :type fixnum)
+  (silence (reed:make-pcm16 0)))    ; the frame of a mix that hears nobody (%SILENCE)
 
 ;;; The four slots that moved into the default mix, still answering to their old names.  Same
 ;;; move, and the same reason, as the GLASS-PORT accessors that now delegate to the default SEAT
@@ -365,7 +366,12 @@ down for everybody), the second is how loud it is FOR THIS LISTENER.  Both are l
           (push (* (src-gain src) (mix-source-gain mix src)) gains))))
     (if bufs
         (reed:mix (nreverse bufs) :gains (nreverse gains) :length n)
-        (reed:make-pcm16 n))))     ; nobody this listener hears: silence, and the clock advances
+        (%silence (mix-bus mix) n))))     ; nobody this listener hears: silence, and the clock advances
+
+(defun %silence (m n)
+  "N samples of silence, the same vector every time: a mix's frames are read, never written."
+  (let ((s (mixer-silence m)))
+    (if (= (length s) n) s (setf (mixer-silence m) (reed:make-pcm16 n)))))
 
 (defun %mix-tick (m)
   "Mix one frame of the SESSION's own mix.  Kept because it is what this file meant by a mix
@@ -375,10 +381,17 @@ before there were several, and because a caller driving the arithmetic by hand s
 (defun %rms (pcm)
   (if (zerop (length pcm))
       0d0
-      (let ((sum 0d0))
+      ;; EXACT, IN FIXNUMS: a sample is 256 A + B, its square 65536 AA + 512 AB + BB, and the three
+      ;; sums over a frame fit a 30-bit fixnum.  The sum in double-floats is the same number, but on
+      ;; modus each float is a heap object: 138 KB for a 960-sample frame, 50 frames a second -- 7 MB
+      ;; a second of garbage from a desk playing silence.
+      (let ((aa 0) (ab 0) (bb 0))
+        (declare (type integer aa ab bb))
         (dotimes (i (length pcm))
-          (let ((v (float (aref pcm i) 1d0))) (incf sum (* v v))))
-        (min 1d0 (/ (sqrt (/ sum (length pcm))) 8000d0)))))
+          (let* ((v (abs (the (signed-byte 16) (aref pcm i)))) (a (ash v -8)) (b (logand v 255)))
+            (declare (type (integer 0 32768) v a b))
+            (incf aa (* a a)) (incf ab (* a b)) (incf bb (* b b))))
+        (min 1d0 (/ (sqrt (/ (float (+ (* 65536 aa) (* 512 ab) bb) 1d0) (length pcm))) 8000d0)))))
 
 (defun %ring-push (target frame)
   "Put FRAME in TARGET's ring.  TARGET is a MIX; a MIXER is accepted and means the session's,
@@ -392,7 +405,7 @@ one line at a control socket."
       (let ((ring (mix-ring mix)))
         (setf (svref ring (mod (mix-seq mix) (length ring))) frame)
         (incf (mix-seq mix))
-        (setf (mix-level mix) (%rms frame))))))
+        (setf (mix-level mix) (if (eq frame (mixer-silence (mix-bus mix))) 0d0 (%rms frame)))))))
 
 (defun %mixer-round (m)
   "One tick: pull the content once, composite it for every listener.
@@ -565,9 +578,9 @@ gap.  Trimming resyncs it to the present."
         (decf (sink-fill s) drop)
         (incf (sink-drops s) (ceiling drop (sink-frame-samples s)))))))
 
-(defun sink-next-frame (s)
+(defun sink-next-frame (s &optional into)
   "The next FRAME-SAMPLES of the mix at this sink's rate, or NIL if the mix has not produced
-them yet.  NIL is not an error and not a gap in the stream — it means ask again; a transport
+them yet.  A fresh vector, or INTO filled, for a caller done with one before it asks for the next.  NIL is not an error and not a gap in the stream — it means ask again; a transport
 sends silence for that slot and keeps its own clock, which is what its packets' timing carries."
   (%sink-drain s)
   (%sink-trim s)
@@ -580,7 +593,9 @@ sends silence for that slot and keeps its own clock, which is what its packets' 
        nil)
       ((< (sink-fill s) n) (incf (sink-underruns s)) nil)
       (t (setf (sink-primed s) t)
-         (let ((out (subseq (sink-pending s) 0 n)))
+         (let ((out (if (and into (= (length into) n))
+                        (replace into (sink-pending s) :end2 n)
+                        (subseq (sink-pending s) 0 n))))
            (replace (sink-pending s) (sink-pending s) :start2 n :end2 (sink-fill s))
            (decf (sink-fill s) n)
            (incf (sink-frames s))
