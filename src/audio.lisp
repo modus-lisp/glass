@@ -112,6 +112,8 @@ frames gets them without rebuffering; nothing here depends on the number.")
    (bus   :initarg :bus   :initform nil   :accessor mix-bus)   ; the MIXER whose sources it sums
    (lock  :initform (sb-thread:make-mutex :name "glass-mix") :accessor mix-lock)
    (ring  :initarg :ring  :initform #()   :accessor mix-ring)  ; recent frames; sinks read at their pace
+   ;; the vectors this mix composites into, taken round in turn: %MIX-FRAME-STORE
+   (store :initform nil   :accessor mix-store)
    (seq   :initform 0     :accessor mix-seq)                   ; frames composited — the cursors' coordinate
    (sinks :initform '()   :accessor mix-sinks)
    (level :initform 0d0   :accessor mix-level)                 ; RMS of the last frame, for a meter
@@ -305,7 +307,7 @@ that hear it: a bell for the person whose job finished, rather than for the room
                                 (reed:resample rs samples)
                                 (reed:resample rs (reed:make-pcm16 0) :final t)))
                  samples)))
-    (mixer-add-source m (reed:make-buffer-source buf :frame-samples (mixer-frame-samples m))
+    (mixer-add-source m (reed:make-buffer-source buf :frame-samples (mixer-frame-samples m) :reuse t)
                       :name name :gain gain :finite t :audience audience)))
 
 (defun audio-tone (hz secs &key (rate *mixer-rate*) (amplitude 8000))
@@ -352,8 +354,24 @@ source takes."
     (dolist (s done) (mixer-remove-source m s))
     (nreverse pairs)))
 
-(defun %mix-frame (mix pairs n)
-  "One listener's composite of this round's content: the frames it hears, at its own gains.
+(defconstant +mix-spare-frames+ 8
+  "Frames a mix keeps beyond its ring: how long one stays as it was after the ring dropped it.")
+
+(defun %mix-frame-store (mix n)
+  "The vector for MIX's next frame, N samples.  The ring's depth of them and a few more go round: one
+is written again only when the ring has forgotten it and +MIX-SPARE-FRAMES+ more have passed, which
+is the time a sink that took it from the ring has to copy it out (it does that outside the lock).  A
+fresh one a frame was 8 KB of garbage fifty times a second for as long as anything played."
+  (let* ((k (+ (length (mix-ring mix)) +mix-spare-frames+))
+         (store (mix-store mix)))
+    (unless (and store (= (length store) k))
+      (setf store (make-array k :initial-element nil) (mix-store mix) store))
+    (let* ((i (mod (mix-seq mix) k)) (v (svref store i)))
+      (if (and v (= (length v) n)) v (setf (svref store i) (reed:make-pcm16 n))))))
+
+(defun %mix-frame (mix pairs n &optional reuse)
+  "One listener's composite of this round's content: the frames it hears, at its own gains.  A fresh
+vector, or with REUSE one of the mix's own (%MIX-FRAME-STORE), which only the clock may ask for.
 
 The source's own gain and the mix's are multiplied, and they mean different things — the first
 is how loud that application is IN THE SESSION (spool sets it, and turning it down turns it
@@ -365,7 +383,8 @@ down for everybody), the second is how loud it is FOR THIS LISTENER.  Both are l
           (push (cdr p) bufs)
           (push (* (src-gain src) (mix-source-gain mix src)) gains))))
     (if bufs
-        (reed:mix (nreverse bufs) :gains (nreverse gains) :length n)
+        (reed:mix (nreverse bufs) :gains (nreverse gains) :length n
+                                  :into (when reuse (%mix-frame-store mix n)))
         (%silence (mix-bus mix) n))))     ; nobody this listener hears: silence, and the clock advances
 
 (defun %silence (m n)
@@ -417,7 +436,7 @@ pull per mix) is the bug this shape exists to make unwritable."
         (n (mixer-frame-samples m))
         (mixes (sb-thread:with-mutex ((mixer-lock m)) (copy-list (mixer-mixes m)))))
     (dolist (mix mixes)
-      (%ring-push mix (%mix-frame mix pairs n)))))
+      (%ring-push mix (%mix-frame mix pairs n t)))))
 
 (defun %mixer-loop (m)
   (let* ((units (float internal-time-units-per-second 1d0))
@@ -664,7 +683,7 @@ Returns (values SOURCE SECONDS)."
                                  (reed:resample rs mono)
                                  (reed:resample rs (reed:make-pcm16 0) :final t))))))
     (values (mixer-add-source m (reed:make-buffer-source
-                                 buf :frame-samples (mixer-frame-samples m) :loop loop)
+                                 buf :frame-samples (mixer-frame-samples m) :loop loop :reuse t)
                               :name (or name (file-namestring path))
                               :gain gain :finite (not loop) :audience audience)
             (/ (length buf) (float (mixer-rate m) 1d0)))))

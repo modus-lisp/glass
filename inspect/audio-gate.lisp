@@ -181,6 +181,30 @@
   (dotimes (i 8) (glass:mixer-tick m))
   (check-that "and clears itself" (zerop (length (glass:mixer-sources m)))))
 
+;; the mix goes round a few vectors of its own (%MIX-FRAME-STORE) and the clip hands out one: what is
+;; heard must still be the clip, sample for sample, past many turns of the ring, for a sink that keeps
+;; up and for one that reads in lumps of most of the ring
+(let* ((m (glass:make-mixer)) (n (* 960 300)) (clip (reed:make-pcm16 n)) (st (make-random-state nil))
+       (even (glass:mixer-subscribe m :name "even" :rate 48000))
+       (lumps (glass:mixer-subscribe m :name "lumps" :rate 48000 :lead 0))
+       (got-e '()) (got-l '()))
+  (dotimes (i n) (setf (aref clip i) (- (random 65536 st) 32768)))
+  (glass:mixer-play m clip :name "clip")
+  (dotimes (k 303)
+    (glass:mixer-tick m)
+    (let ((f (glass:sink-next-frame even))) (when f (push f got-e)))
+    (when (zerop (mod (1+ k) 50))         ; the ring's oldest frames, straight from the mix
+      (let ((ring (glass::mix-ring (glass::sink-mix lumps))))
+        (loop for q from (- k 49) to k do (push (copy-seq (svref ring (mod q 64))) got-l)))))
+  (flet ((same (frames) (loop with at = 0 for f in (reverse frames)
+                              always (loop for x across f always (or (>= at n) (= x (aref clip at))) do (incf at))
+                              finally (return (and t (> at (* 960 290)))))))
+    (check-that "a clip is heard sample for sample across the ring's turns" (same got-e))
+    (check-that "and a frame stays as it was for as long as the ring holds it" (same got-l)))
+  (let ((ring (glass::mix-ring (glass::sink-mix even))) (seen '()))
+    (dotimes (i 64) (pushnew (svref ring i) seen :test #'eq))
+    (check-that "the ring's frames are all different vectors, but for silence" (> (length seen) 55))))
+
 ;;; ---- 5. every listener at its own rate ------------------------------------
 (format t "~&~%=== every listener at its own rate ===~%")
 (let* ((m (glass:make-mixer))
