@@ -63,6 +63,11 @@
   (multiple-value-bind (pad py size) (wm-menu-button-box)
     (values (- width pad size) py size)))
 
+(defun wm-props-button-box (width)
+  "The settings button's (values X Y SIZE) inside a title bar WIDTH wide: the square left of the close box."
+  (multiple-value-bind (pad py size) (wm-menu-button-box)
+    (values (- width (* 2 (+ pad size))) py size)))
+
 (defun %bevel (tb bx by bs)
   "A raised OPEN LOOK button square at (BX,BY), BS on a side."
   (glass:fb-rect tb bx by bs bs (glass:rgb 188 188 188))
@@ -71,9 +76,10 @@
   (glass:fb-hline tb bx (+ by bs -1) bs (glass:rgb 77 77 77))
   (glass:fb-vline tb (+ bx bs -1) by bs (glass:rgb 77 77 77)))
 
-(defun wm-render-titlebar (title width &key (close t))
+(defun wm-render-titlebar (title width &key (close t) props)
   "A framebuffer of an OPEN LOOK title bar WIDTH px wide: the window-menu wedge at the left, the
-   bold title centred, and (CLOSE) a close box at the right.  Glass primitives and scribe only."
+   bold title centred, (CLOSE) a close box at the right and (PROPS) a settings button beside it, three
+   sliders.  A title too long for the room between them is cut.  Glass primitives and scribe only."
   (let* ((*wm-scale* (title-scale))      ; the bar is drawn at the title bars' density
          (h (wm-titleh))
          (tb (glass:make-framebuffer (max 1 width) h +wm-title-bg+)))
@@ -96,13 +102,35 @@
           (dotimes (i n)
             (glass:fb-rect tb (+ bx in i) (+ by in i) th th glass:+black+)
             (glass:fb-rect tb (+ bx in (- n 1 i)) (+ by in i) th th glass:+black+)))))
+    (setf props (and props (> width (* 5 h))))
+    (when props
+      (multiple-value-bind (bx by bs) (wm-props-button-box width)
+        (%bevel tb bx by bs)
+        ;; three lines, a knob on each
+        (let* ((in (max 2 (floor bs 5))) (n (- bs (* 2 in))) (th (max 1 (round *wm-scale*))) (k (max 2 (* 2 th))))
+          (loop for i from 0 below 3 for knob in '(2/3 1/4 1/2)
+                for y = (+ by in (round (* i (- n th)) 2))
+                do (glass:fb-rect tb (+ bx in) y n th glass:+black+)
+                   (glass:fb-rect tb (+ bx in (round (* knob (- n k)))) (- y th) k (* 3 th) glass:+black+)))))
     (let* ((size (wm-size 12))
            (font (glass:default-font t))
+           (left (+ h (round (* 6 *wm-scale*))))
+           (right (- width (if close h 0) (if props h 0) (round (* 6 *wm-scale*))))
+           (title (wm-fit-title title size font (- right left)))
            (tw (glass:text-width title :size size :font font))
            (ty (max 0 (floor (- h size) 2))))
-      (glass:fb-text tb (max (+ h (round (* 6 *wm-scale*))) (floor (- width tw) 2)) ty title
+      (glass:fb-text tb (max left (min (floor (- width tw) 2) (- right tw))) ty title
                      :size size :color glass:+black+ :font font))
     tb))
+
+(defun wm-fit-title (title size font room)
+  "TITLE, or its beginning and three dots when it is wider than ROOM."
+  (if (<= (glass:text-width title :size size :font font) room)
+      title
+      (loop for n from (1- (length title)) downto 1
+            for s = (concatenate 'string (string-right-trim " " (subseq title 0 n)) "...")
+            when (<= (glass:text-width s :size size :font font) room) do (return s)
+            finally (return ""))))
 
 ;;; ---- blits -----------------------------------------------------------------------------------
 

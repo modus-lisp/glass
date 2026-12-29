@@ -117,6 +117,9 @@
   (drag-p nil)                          ; (lambda (x y)): is a drag starting there the app's?  NIL: every one is
   (fullscreen-p nil)                    ; (lambda ()): does it want the whole screen now (Media's theater)?
   (detail-fn nil)                       ; (lambda (scale)) -> (values X Y FB BOX): a part drawn at SCALE (DRAW-SURFACE)
+  (label nil)                           ; the application it is a window of (WM-OPEN's label): TITLE may change
+  (title-fn nil)                        ; (lambda ()) -> its title now, asked at each tick; NIL: TITLE stays
+  (props-fn nil)                        ; (lambda ()): the settings button in its title bar was pressed; NIL: no button
   (scale 1)                             ; DENSITY: screen pixels to one of its own -- the WM's density for an
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
   (err-count 0))
@@ -412,8 +415,18 @@
   (when (zerop (wm-titleh)) (return-from surf-deco nil))     ; no title bars (the rack)
   (let ((cw (surf-cw s)))
     (when (or (null (surf-deco-fb s)) (/= cw (surf-deco-w s)))
-      (setf (surf-deco-fb s) (wm-render-titlebar (surf-title s) cw) (surf-deco-w s) cw))
+      (setf (surf-deco-fb s) (wm-render-titlebar (surf-title s) cw :props (surf-props-fn s)) (surf-deco-w s) cw))
     (surf-deco-fb s)))
+
+(defun wm-retitle (wm s title)
+  "S is called TITLE from now on; its title bar is drawn again where it changed."
+  (unless (string= title (surf-title s))
+    (setf (surf-title s) title (surf-deco-fb s) nil)
+    (unless (rack-p wm)
+      (dolist (seat (wm-seats wm))
+        (let ((*seat* seat))
+          (seat-damage seat (list (- (sx s) (wm-border)) (- (sy s) (wm-titleh) (wm-border))
+                                  (+ (surf-cw s) (* 2 (wm-border))) (+ (wm-titleh) (wm-border)))))))))
 
 (defun wm-topmost (wm) (first (stack wm)))
 
@@ -686,6 +699,7 @@
         (let* ((dp (surf-dirty-p s)) (d (or (null dp) (funcall dp))))
           (cond ((and (consp d) (= (length d) 4) (every #'integerp d)) (damage-content-part wm s d))
                 (d (damage-content wm s)))
+          (when (surf-title-fn s) (wm-retitle wm s (funcall (surf-title-fn s))))
           (setf (surf-err-count s) 0))
       (error (e) (note-surface-error wm s e))))
   (let ((*copy-round* (incf *tick-round*)) (painted nil))
@@ -733,10 +747,11 @@
              (x (max (wm-border) (min (+ 40 c) (- sw w (wm-border)))))
              (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border))))))
         (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn drag-p
-                              fullscreen-p detail-fn)
+                              fullscreen-p detail-fn title-fn props-fn)
             (let ((*density* (if aware d 1))) (funcall make-fn fb))
           (setf (wm-cascade wm) (mod (+ c 28) 200))
-          (let ((s (%make-surf :fb fb :x x :y y :title lbl :on-key on-key :on-pointer on-pointer
+          (let ((s (%make-surf :fb fb :x x :y y :title (or (and title-fn (ignore-errors (funcall title-fn))) lbl)
+                               :label lbl :title-fn title-fn :props-fn props-fn :on-key on-key :on-pointer on-pointer
                                :dirty-p dirty-p :copy-p copy-p :close-fn close-fn
                                :resize-fn resize-fn :text-p (and text-p t)
                                :selection-fn selection-fn :drag-p drag-p :fullscreen-p fullscreen-p
@@ -865,7 +880,7 @@
 
 (defun wm-hit (wm x y)
   "The topmost window at (X,Y) on the current seat: (values S REGION CX CY CW CH), REGION one of
-   :WINMENU (the wedge), :CLOSE (the close box), :RESIZE (the bottom-right corner of a resizable
+   :WINMENU (the wedge), :CLOSE (the close box), :PROPS (the settings button), :RESIZE (the bottom-right corner of a resizable
    window), :TITLE or :CONTENT; NIL over the workspace."
   (dolist (s (stack wm) nil)
     (let* ((cx (sx s)) (cy (sy s)) (cw (surf-cw s)) (ch (surf-ch s))
@@ -879,6 +894,9 @@
                     ((and (<= (+ cx bx) x (+ cx bx bs)) (<= (+ ty by) y (+ ty by bs))) :winmenu)
                     ((and (> cw (* 4 (wm-titleh)))
                           (<= (+ cx kx) x (+ cx kx ks)) (<= (+ ty ky) y (+ ty ky ks))) :close)
+                    ((and (surf-props-fn s) (> cw (* 5 (wm-titleh)))
+                          (multiple-value-bind (qx qy qs) (wm-props-button-box cw)
+                            (and (<= (+ cx qx) x (+ cx qx qs)) (<= (+ ty qy) y (+ ty qy qs))))) :props)
                     ((and (surf-resize-fn s)
                           (<= (- (+ cx cw) rz) x) (<= (- (+ cy ch) rz) y)) :resize)
                     ((and (<= cx x (1- (+ cx cw))) (<= cy y (1- (+ cy ch)))) :content)
@@ -1046,14 +1064,19 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
         (wm-menu-origin (wm-menu wm)) (cons x y))
   (wm-composite wm (menu-chain-box wm)))
 
+(defun props-menu-items (s)
+  (when (surf-props-fn s) (list (cons "Settings" (surf-props-fn s)))))
+
 (defun window-menu-items (wm s)
   (when (rack-p wm)
     (return-from window-menu-items
       (append (selection-menu-items s)
+              (props-menu-items s)
               (rack-menu-items wm s)
               (list (cons "Close" (lambda () (wm-close wm s)))))))
   (append
    (selection-menu-items s)
+   (props-menu-items s)
    (when (surf-resize-fn s)
      (list (cons (if (surf-saved-geom s) "Restore Size" "Full Size") (lambda () (wm-fullsize wm s)))))
    (list (cons "Back" (lambda () (wm-lower wm s)))
@@ -1182,7 +1205,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
               (wm-open-root-menu wm x y mask)))
            ((not (logtest pressed 7))                 ; no new press: motion goes to the app below
             (when (eq region :content) (%to-app s mask x y)))
-           ((member region '(:winmenu :close :resize :title :frame))
+           ((member region '(:winmenu :close :props :resize :title :frame))
             (when (logtest pressed 1)
               (case region
                 (:close (wm-close wm s))
@@ -1191,6 +1214,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
                  (wm-raise wm s)
                  (case region
                    (:winmenu (wm-open-window-menu wm s cx cy mask x y))
+                   (:props (funcall (surf-props-fn s)))
                    (:resize (setf (wm-drag wm) (list s :resize x y (surf-cw s) ch)))
                    (:title (setf (wm-drag wm) (list s :move (- x (sx s)) (- y (sy s))))))))))
            ((and (rack-p wm) (logtest pressed 1))      ; a unit: a tap, a drag or a long press

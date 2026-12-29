@@ -19,7 +19,7 @@
    ;; serving it
    #:serve-wm #:start-wm #:stop-wm #:*wm-apps* #:*wm-optional-apps* #:wm-available-apps
    ;; embedding it (the same shape as glass.desk's MAKE-DESK / DESK-POINTER / DESK-TICK)
-   #:make-wm #:wm-register-app #:wm-register-action #:wm-actions #:wm-open #:wm-pointer #:wm-key #:wm-tick #:wm-redraw #:wm-resize-screen
+   #:make-wm #:wm-register-app #:wm-register-action #:wm-actions #:wm-open #:wm-retitle #:wm-pointer #:wm-key #:wm-tick #:wm-redraw #:wm-resize-screen
    ;; the rack (rack.lisp): windows as rack units, for a phone
    #:wm-set-layout #:wm-layout #:wm-set-obscured #:wm-obscured #:wm-set-density #:wm-density #:*density* #:wm-wants-fullscreen #:wm-set-fullscreen #:wm-fullscreen #:*rack-units-landscape* #:*rack-min-unit* #:*rack-max-units* #:*rack-title-scale* #:*wm-title-scale*
    #:wm-fb #:wm-surfaces #:wm-apps #:wm-focus #:wm-keyboard-fn

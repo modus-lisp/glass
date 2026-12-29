@@ -104,6 +104,8 @@
   (glyphs (make-hash-table))            ; char-code -> rendered glyph (:mono/:color ...)
   (ctrl nil)                            ; keyboard: control held?
   (u8-need 0) (u8-cp 0)                 ; UTF-8 decoder state (bytes remaining, accumulator)
+  (title nil)                           ; what the program calls its window (OSC 0 and 2), or NIL
+  (osc nil)                             ; OSC payload while collecting
   (dcs nil)                             ; DCS payload buffer (sixel), while collecting
   (graphics nil)                        ; placed sixel images: list of (px py . framebuffer)
   (cursor-vis t)                        ; DECTCEM (?25): draw the cursor block?
@@ -389,7 +391,7 @@
       (:esc
        (case c
          (#\[ (setf (terminal-pstate tm) :csi (terminal-params tm) nil (terminal-pcur tm) nil (terminal-ppriv tm) nil))
-         (#\] (setf (terminal-pstate tm) :osc))         ; OSC (window title etc.): swallow to ST/BEL
+         (#\] (setf (terminal-pstate tm) :osc (terminal-osc tm) nil))   ; OSC: the title is kept, the rest swallowed
          (#\P (setf (terminal-pstate tm) :dcs           ; DCS (sixel graphics): collect to ST
                     (terminal-dcs tm) (make-array 64 :element-type 'character :adjustable t :fill-pointer 0)))
          (#\( (setf (terminal-pstate tm) :charset0))      ; G0: 0 = DEC graphics, else ASCII
@@ -403,7 +405,11 @@
          (t (setf (terminal-pstate tm) :ground))))
       (:charset (setf (terminal-pstate tm) :ground))
       (:charset0 (setf (terminal-g0-graphics tm) (char= c #\0) (terminal-pstate tm) :ground))
-      (:osc (when (or (= code 7) (= code 27)) (setf (terminal-pstate tm) :ground)))
+      (:osc (cond ((= code 7) (process-osc tm) (setf (terminal-pstate tm) :ground))
+                  ((= code 27) (process-osc tm) (setf (terminal-pstate tm) :osc-esc))      ; ST is ESC \
+                  ((< (length (terminal-osc tm)) 256) (push c (terminal-osc tm)))))
+      (:osc-esc (setf (terminal-pstate tm) :ground)
+                (unless (char= c #\\) (setf (terminal-pstate tm) :esc) (feed-char tm c)))
       (:dcs (if (= code 27) (setf (terminal-pstate tm) :dcs-esc)   ; maybe ST (ESC \)
                 (vector-push-extend c (terminal-dcs tm))))
       (:dcs-esc (cond ((char= c #\\) (process-dcs tm) (setf (terminal-pstate tm) :ground))
@@ -469,6 +475,15 @@
         (let ((fb (glass:make-framebuffer maxx maxy glass:+black+)))
           (maphash (lambda (k v) (glass:fb-put fb (mod k 1000000) (floor k 1000000) v)) px)
           fb)))))
+
+;; OSC 0 and 2 name the window.  The name is the program's word, so a window that shows it says
+;; whose window it is as well.
+(defun process-osc (tm)
+  (let* ((s (coerce (reverse (shiftf (terminal-osc tm) nil)) 'string)) (at (position #\; s)))
+    (when (and at (member (subseq s 0 at) '("0" "2") :test #'string=))
+      (setf (terminal-title tm)
+            (let ((name (string-trim " " (remove-if (lambda (c) (or (< (char-code c) 32) (<= 127 (char-code c) 159))) (subseq s (1+ at))))))
+              (and (plusp (length name)) name))))))
 
 (defun process-dcs (tm)
   "The collected DCS: if it is a sixel (has a 'q'), decode it and place the image

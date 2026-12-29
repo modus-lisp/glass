@@ -90,5 +90,17 @@
              (and (= (glass-term::terminal-hist-count tm2) 5)
                   (equal (first (screen tm2)) "r13"))))))
 
+(let ((tm (glass-term::make-terminal :cols 20 :rows 3 :ppem 14 :nerd-font nil :pty (lambda (s) s))) (e (code-char 27)) (bel (code-char 7)))
+  (flet ((title (fmt &rest args) (loop for c across (apply #'format nil fmt args) do (glass-term::feed-cp tm (char-code c))) (glass-term::terminal-title tm)))
+    (check "no title at first" (null (glass-term::terminal-title tm)))
+    (check "OSC 0 to BEL is the title" (equal (title "~c]0;one~ca" e bel) "one"))
+    (check "OSC 2 to ST too" (equal (title "~c]2; two; three ~c\\b" e e) "two; three"))
+    (check "another OSC is not" (equal (title "~c]8;;http://x~c\\c" e e) "two; three"))
+    (check "an escape that cuts one off still counts" (equal (title "~c]0;four~c[1md" e e) "four"))
+    (check "no control characters in it" (equal (title "~c]0;fi~cve~c" e (code-char 1) bel) "five"))
+    (check "an endless one is bounded" (<= (length (title "~c]0;~a~c" e (make-string 5000 :initial-element #\x) bel)) 256))
+    (check "an empty one takes it away" (null (title "~c]0;~c" e bel)))
+    (check "nothing of them is on the screen" (equal (first (screen tm)) "abcd"))))
+
 (format t "~&TERM-SCROLLBACK ~:[FAILED (~d)~;all passed~*~]~%" (zerop *fails*) *fails*)
 (uiop:quit (if (zerop *fails*) 0 1))
