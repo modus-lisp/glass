@@ -649,7 +649,7 @@
 (defparameter *stand-ins*
   '((#x276f . #x203a) (#x276e . #x2039) (#x2714 . #x221a) (#x2713 . #x221a) (#x2717 . #xd7) (#x2718 . #xd7) (#x2715 . #xd7) (#x2716 . #xd7)
     (#x23fa . #x25cf) (#x2b24 . #x25cf) (#x2722 . 42) (#x2733 . 42) (#x2736 . 42) (#x273b . 42) (#x273d . 42) (#x2731 . 42)
-    (#x25b6 . #x25ba) (#x23f5 . #x25ba) (#x25c0 . #x25c4) (#x23f4 . #x25c4) (#x23f8 . #x2016) (#x21b5 . #x2190) (#x23ce . #x2190)
+    (#x25b6 . #x25ba) (#x23f5 . #x25ba) (#x25c0 . #x25c4) (#x23f4 . #x25c4) (#x23f8 . #x2551) (#x21b5 . #x2190) (#x23ce . #x2190)
     (#x2610 . #x25a1) (#x25fb . #x25a1) (#x2611 . #x25a0) (#x2612 . #x25a0) (#x25fc . #x25a0) (#x2298 . #xf8) (#x26a0 . 33) (#x2139 . 105))
   "What a character no font at hand has is drawn as: a mark that means the same.")
 
