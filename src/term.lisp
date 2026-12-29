@@ -92,6 +92,13 @@
 (defparameter *scrollback-lines* 2000
   "Rows of scrollback a new terminal keeps.")
 
+;; What a program sends is not to be trusted: a repeat count of a thousand million is ten characters.  So a
+;; picture is at most *SIXEL-MOST* pixels each way, its text and the pictures kept have limits too, and what is
+;; beyond them is passed over without work for each pixel of it.
+(defparameter *sixel-most* 2048 "The most pixels of a sixel picture, across and down.")
+(defparameter *sixel-most-text* 8000000 "The most characters of one.")
+(defparameter *sixel-most-kept* 8000000 "The most pixels of the pictures a terminal keeps; the oldest go.")
+
 (defstruct (terminal (:constructor %make-terminal))
   cols rows chars colors                ; grid: two parallel (u32 chars / u64 colors) arrays
   (cx 0) (cy 0)                         ; cursor
@@ -225,6 +232,11 @@
 (defun clampc (tm) (setf (terminal-cx tm) (max 0 (min (1- (terminal-cols tm)) (terminal-cx tm)))
                          (terminal-cy tm) (max 0 (min (1- (terminal-rows tm)) (terminal-cy tm)))))
 
+(defun forget-graphics (tm row)
+  "The pictures that begin at ROW or below are erased."
+  (when (terminal-graphics tm)
+    (setf (terminal-graphics tm) (remove-if (lambda (g) (>= (cadr g) (* row (terminal-cell-h tm)))) (terminal-graphics tm))
+          (terminal-drawn-chars tm) nil)))
 (defun erase (tm from-x from-y to-x to-y)
   (loop for y from from-y to to-y do
     (loop for x from (if (= y from-y) from-x 0) to (if (= y to-y) to-x (1- (terminal-cols tm)))
@@ -282,7 +294,7 @@
       (1 (setf (terminal-app-cursor tm) set-p))           ; DECCKM application cursor keys
       (7 (setf (terminal-autowrap tm) set-p))             ; DECAWM auto-wrap
       (25 (setf (terminal-cursor-vis tm) set-p))          ; DECTCEM cursor visibility
-      ((47 1047 1049) (set-alt tm set-p))                 ; alternate screen
+      ((47 1047 1049) (forget-graphics tm -1000) (set-alt tm set-p))                 ; alternate screen
       (1000 (setf (terminal-mouse-mode tm) (and set-p :normal)))  ; mouse: press/release
       (1002 (setf (terminal-mouse-mode tm) (and set-p :button)))  ; + motion while pressed
       (1003 (setf (terminal-mouse-mode tm) (and set-p :any)))     ; + all motion
@@ -338,7 +350,8 @@
     (#\D (decf (terminal-cx tm) (p tm 0 1)) (clampc tm))
     (#\G (setf (terminal-cx tm) (1- (p tm 0 1))) (clampc tm))
     (#\d (setf (terminal-cy tm) (1- (p tm 0 1))) (clampc tm))
-    (#\J (case (p tm 0 0)
+    (#\J (unless (eql 1 (p tm 0 0)) (forget-graphics tm (if (and (zerop (p tm 0 0)) (plusp (terminal-cy tm))) (terminal-cy tm) -1000)))
+         (case (p tm 0 0)
            (0 (erase tm (terminal-cx tm) (terminal-cy tm) (1- (terminal-cols tm)) (1- (terminal-rows tm))))
            (1 (erase tm 0 0 (terminal-cx tm) (terminal-cy tm)))
            (t (erase tm 0 0 (1- (terminal-cols tm)) (1- (terminal-rows tm))))))
@@ -364,8 +377,8 @@
     (#\F (setf (terminal-cx tm) 0) (decf (terminal-cy tm) (p tm 0 1)) (clampc tm))   ; CPL
     (#\b (dotimes (k (min (p tm 0 1) (* (terminal-cols tm) (terminal-rows tm))))   ; REP
            (put-char tm (terminal-last-char tm))))
-    (#\c (when (zerop (p tm 0 0))                       ; DA: a VT100 with advanced video
-           (term-send tm (format nil "~c[?1;2c" (code-char 27)))))
+    (#\c (when (and (null (terminal-ppriv tm)) (zerop (p tm 0 0)))   ; DA: a VT220 that draws sixels (4), in colour (22)
+           (term-send tm (format nil "~c[?62;4;22c" (code-char 27)))))
     (#\n (case (p tm 0 0)                              ; DSR: status, and where the cursor is
            (5 (term-send tm (format nil "~c[0n" (code-char 27))))
            (6 (term-send tm (format nil "~c[~d;~dR" (code-char 27)
@@ -411,7 +424,7 @@
       (:osc-esc (setf (terminal-pstate tm) :ground)
                 (unless (char= c #\\) (setf (terminal-pstate tm) :esc) (feed-char tm c)))
       (:dcs (if (= code 27) (setf (terminal-pstate tm) :dcs-esc)   ; maybe ST (ESC \)
-                (vector-push-extend c (terminal-dcs tm))))
+                (when (< (length (terminal-dcs tm)) *sixel-most-text*) (vector-push-extend c (terminal-dcs tm)))))
       (:dcs-esc (cond ((char= c #\\) (process-dcs tm) (setf (terminal-pstate tm) :ground))
                       (t (vector-push-extend (code-char 27) (terminal-dcs tm))
                          (vector-push-extend c (terminal-dcs tm)) (setf (terminal-pstate tm) :dcs))))
@@ -432,49 +445,61 @@
 
 ;;; ---- sixel graphics (DCS <params> q <data> ST) -----------------------------
 
-(defun sixel-decode (data start)
-  "Decode sixel DATA from index START (just after the 'q') into a glass fb."
-  (let ((pal (make-array 256 :initial-element (glass:rgb 0 0 0)))
-        (cur 0) (x 0) (band 0) (maxx 0) (maxy 0) (i start) (n (length data))
-        (px (make-hash-table :test 'eql)))          ; y*1e6+x -> colour
-    (labels ((num () (let ((v 0) (any nil))
-                       (loop while (and (< i n) (digit-char-p (char data i)))
-                             do (setf v (+ (* v 10) (digit-char-p (char data i))) any t) (incf i))
-                       (and any v)))
-             (semi () (when (and (< i n) (char= (char data i) #\;)) (incf i)))
-             (plot (bits) (dotimes (b 6)
-                            (when (logbitp b bits)
-                              (let ((yy (+ (* band 6) b)))
-                                (setf (gethash (+ (* yy 1000000) x) px) (aref pal cur)
-                                      maxx (max maxx (1+ x)) maxy (max maxy (1+ yy))))))
-               (incf x)))
-      (loop while (< i n) do
-        (let ((c (char data i)))
-          (cond
-            ((char= c #\#) (incf i)
-             (let ((pc (or (num) 0)))
-               (if (and (< i n) (char= (char data i) #\;))
-                   (progn (semi) (num) (semi)         ; colour-space id ignored (assume RGB)
-                          (let ((r (or (num) 0))) (semi)
-                            (let ((g (or (num) 0))) (semi)
-                              (let ((bl (or (num) 0)))
-                                (setf (aref pal (logand pc 255))
-                                      (glass:rgb (round (* r 255) 100) (round (* g 255) 100) (round (* bl 255) 100)))))))
-                   (setf cur (logand pc 255)))))
-            ((char= c #\!) (incf i)
-             (let ((rep (or (num) 1)))
-               (when (< i n) (let ((sc (char data i))) (incf i)
-                               (when (<= #x3f (char-code sc) #x7e)
-                                 (dotimes (k rep) (plot (- (char-code sc) #x3f))))))))
-            ((char= c #\$) (setf x 0) (incf i))
-            ((char= c #\-) (setf x 0) (incf band) (incf i))
-            ((char= c #\") (incf i) (num) (semi) (num) (semi) (num) (semi) (num))  ; raster attrs
-            ((<= #x3f (char-code c) #x7e) (plot (- (char-code c) #x3f)) (incf i))
-            (t (incf i)))))
-      (when (and (plusp maxx) (plusp maxy))
-        (let ((fb (glass:make-framebuffer maxx maxy glass:+black+)))
-          (maphash (lambda (k v) (glass:fb-put fb (mod k 1000000) (floor k 1000000) v)) px)
-          fb)))))
+(defun sixel-hls (h l s)
+  "Sixel's other way to name a colour: hue in degrees, blue at 0; lightness and saturation of 100."
+  (let* ((h (mod (+ h 240) 360)) (l (/ (min l 100) 100.0)) (s (/ (min s 100) 100.0)) (c (* s (- 1 (abs (- (* 2 l) 1)))))
+         (x (* c (- 1 (abs (- (mod (/ h 60.0) 2) 1))))) (m (- l (/ c 2))))
+    (destructuring-bind (r g b) (case (floor h 60) (0 (list c x 0)) (1 (list x c 0)) (2 (list 0 c x)) (3 (list 0 x c)) (4 (list x 0 c)) (t (list c 0 x)))
+      (glass:rgb (round (* 255 (+ r m))) (round (* 255 (+ g m))) (round (* 255 (+ b m)))))))
+
+(defun sixel-walk (data start most colour run)
+  "Go through sixel DATA from START.  COLOUR is called with each colour chosen, (number) or (number space a b c);
+   RUN with (x width band bits), X + WIDTH no more than MOST.  A second walk makes the same calls."
+  (let ((x 0) (band 0) (i start) (n (length data)))
+    (labels ((num ()
+               (let ((v 0) (any nil))
+                 (loop for d = (and (< i n) (digit-char-p (char data i)))
+                       while d do (setf v (min 1000000 (+ (* v 10) d)) any t) (incf i))
+                 (and any v)))
+             (nums ()
+               (loop collect (or (num) 0) while (and (< i n) (char= (char data i) #\;)) do (incf i)))
+             (run (c times)
+               (when (and (<= #x3f c #x7e) (< x most) (< (* 6 band) most))
+                 (let ((w (min times (- most x))))
+                   (when (and (plusp w) (/= c #x3f)) (funcall run x w band (- c #x3f)))
+                   (incf x w)))))
+      (loop while (< i n)
+            do (let ((c (char data i)))
+                 (incf i)
+                 (case c
+                   (#\# (apply colour (nums)))
+                   (#\! (let ((times (or (num) 1))) (when (< i n) (run (char-code (char data i)) times) (incf i))))
+                   (#\$ (setf x 0))
+                   (#\- (setf x 0) (incf band))
+                   (#\" (nums))                         ; how large it says it will be; it is as large as it is
+                   (t (run (char-code c) 1))))))))
+
+(defun sixel-decode (data start &optional (background glass:+black+))
+  "Decode sixel DATA from index START (just after the 'q') into a glass fb; what it leaves out is BACKGROUND."
+  (let ((w 0) (h 0) (most *sixel-most*))
+    (sixel-walk data start most (lambda (&rest colour) (declare (ignore colour)))
+                (lambda (x n band bits) (setf w (max w (+ x n)) h (max h (+ (* 6 band) (integer-length bits))))))
+    (setf h (min h most))
+    (when (and (plusp w) (plusp h))
+      (let ((fb (glass:make-framebuffer w h background)) (pal (make-array 256 :initial-element (glass:rgb 0 0 0))) (cur 0))
+        (sixel-walk data start most
+                    (lambda (k &optional (space nil) (a 0) (b 0) (c 0) &rest more)
+                      (declare (ignore more))
+                      (setf cur (logand k 255))
+                      (when space
+                        (setf (aref pal cur)
+                              (if (= space 1) (sixel-hls a b c)
+                                  (flet ((part (v) (round (* (min v 100) 255) 100))) (glass:rgb (part a) (part b) (part c)))))))
+                    (lambda (x n band bits)
+                      (dotimes (b 6)
+                        (when (and (logbitp b bits) (< (+ (* 6 band) b) h))
+                          (if (= n 1) (glass:fb-put fb x (+ (* 6 band) b) (aref pal cur)) (glass:fb-rect fb x (+ (* 6 band) b) n 1 (aref pal cur)))))))
+        fb))))
 
 ;; OSC 0 and 2 name the window.  The name is the program's word, so a window that shows it says
 ;; whose window it is as well.
@@ -496,6 +521,11 @@
           (push (list* (* (terminal-cx tm) (terminal-cell-w tm))
                        (* (terminal-cy tm) (terminal-cell-h tm)) img)
                 (terminal-graphics tm))
+          (let ((kept 0))                          ; the newest first
+            (setf (terminal-graphics tm)
+                  (loop for g in (terminal-graphics tm)
+                        do (incf kept (* (glass:fb-width (cddr g)) (glass:fb-height (cddr g))))
+                        when (or (<= kept *sixel-most-kept*) (eq (cddr g) img)) collect g)))
           (setf (terminal-cx tm) 0)
           (dotimes (k (ceiling (glass:fb-height img) (terminal-cell-h tm)))
             (line-feed tm)))))))
@@ -781,8 +811,8 @@
 
 (defun render (tm)
   "Draw what changed since the last RENDER: cells whose character or colours differ from the
-   copy kept of what was drawn, and the cells the cursor left and entered.  Everything when
-   there are sixel images (they lie over cells) or nothing has been drawn yet."
+   copy kept of what was drawn, and the cells the cursor left and entered.  When anything did,
+   everything if there are sixel images (they lie over cells) or nothing has been drawn yet."
   (glass:with-fb-locked ((terminal-fb tm))
     (let* ((cols (terminal-cols tm)) (rows (terminal-rows tm)) (n (* cols rows))
            (viewing (plusp (terminal-view tm)))
@@ -797,7 +827,7 @@
            (moved (or (/= cx ocx) (/= cy ocy) (not (eq vis ovis))))
            (any nil))
       ;; nothing fed and the cursor still: nothing can differ, so do not compare every cell
-      (when (and (not full) (not moved) (= (terminal-gen tm) (terminal-drawn-gen tm)))
+      (when (and dc (= (length dc) n) (not moved) (= (terminal-gen tm) (terminal-drawn-gen tm)))   ; pictures or not
         (return-from render nil))
       (when viewing
         (multiple-value-setq (chars colors) (view-grid tm)))
