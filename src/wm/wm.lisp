@@ -124,6 +124,14 @@
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
   (err-count 0))
 
+(defstruct overlay
+  (draw (lambda (fb) fb))               ; (lambda (fb)): draw on the screen, inside FB's clip
+  (boxes (lambda () '()))               ; the boxes it covers whole, for what shows a window's part some other way
+  (pointer nil)                         ; (lambda (mask x y)): true when the event was its own
+  (key nil)                             ; (lambda (down keysym)): the same
+  (gone nil)                            ; (lambda ()): the window manager took it off
+  (stale '()))                          ; boxes it wants drawn again at the next tick
+
 (defmethod print-object ((s surf) stream)
   (print-unreadable-object (s stream :type t :identity t)
     (format stream "~s ~d,~d" (surf-title s) (surf-x s) (surf-y s))))
@@ -162,6 +170,7 @@
    (drag-wire :initform nil :accessor seat-drag-wire)   ; this drag went wireframe (the link lagged)
    (drag-wire-box :initform nil :accessor seat-drag-wire-box)
    (menu      :initform nil :accessor seat-menu)        ; the open menu tree's root
+   (overlays  :initform '() :accessor seat-overlays)    ; what lies over everything, the last put on first (OVERLAY)
    ;; its composite
    (pending   :initform :full :accessor seat-pending)   ; NIL, :FULL or (x y w h); first, everything
    (frame-copy :initform nil :accessor seat-frame-copy) ; a scroll CopyRect found while painting
@@ -223,7 +232,7 @@
                         collect `(defun ,name (wm) (,acc (cur-seat wm)))
                         collect `(defun (setf ,name) (v wm) (setf (,acc (cur-seat wm)) v))))))
   (by-seat wm-fb seat-fb  wm-focus seat-focus  wm-grab seat-grab  wm-drag seat-drag
-           wm-drag-wire seat-drag-wire  wm-drag-wire-box seat-drag-wire-box  wm-menu seat-menu
+           wm-drag-wire seat-drag-wire  wm-drag-wire-box seat-drag-wire-box  wm-menu seat-menu  wm-overlays seat-overlays
            wm-last-mask seat-last-mask  wm-pending seat-pending  wm-frame-copy seat-frame-copy
            wm-keyboard-fn seat-keyboard-fn  wm-keyboard-up seat-keyboard-up
            wm-wire-drags seat-wire-drags  wm-opaque-moves seat-opaque-moves))
@@ -437,12 +446,14 @@
     (when (wm-drag-wire wm) (when-let (b (wm-drag-wire-box wm)) (push b boxes)))
     (when-let (menu (wm-menu wm))
       (dolist (m (wm-menu-chain menu)) (push (wm-menu-box m) boxes)))
+    (dolist (o (wm-overlays wm)) (setf boxes (append (funcall (overlay-boxes o)) boxes)))
     boxes))
 
 (defun obstructed-p (wm s boxes)
-  "Does anything drawn after S land on any of BOXES?"
+  "Does anything drawn after S land on any of BOXES?  An overlay may tint what it does not cover: always."
   (let ((above (boxes-above wm s)))
-    (and above (some (lambda (b) (some (lambda (a) (boxes-overlap-p a b)) above)) (remove nil boxes)) t)))
+    (or (and (wm-overlays wm) t)
+        (and above (some (lambda (b) (some (lambda (a) (boxes-overlap-p a b)) above)) (remove nil boxes)) t))))
 
 (defun covered-p (wm box)
   "Is BOX entirely inside one window (each paints its whole decorated rectangle)?"
@@ -647,7 +658,10 @@
                         glass:+black+ t1))))
   (when-let (menu (wm-menu wm))
     (dolist (m (wm-menu-chain menu))
-      (blit-fb (wm-menu-fb m) (wm-menu-x m) (wm-menu-y m) fb))))
+      (blit-fb (wm-menu-fb m) (wm-menu-x m) (wm-menu-y m) fb)))
+  (dolist (o (reverse (wm-overlays wm)))
+    (handler-case (funcall (overlay-draw o) fb)
+      (error (e) (ignore-errors (format *error-output* "~&glass wm: overlay: ~a~%" e))))))
 
 (defun wm-composite (wm &optional damage copy)
   "Redraw the current seat's screen -- only DAMAGE (x y w h) when given -- and mark the frame for
@@ -707,7 +721,58 @@
       (let ((p (seat-pending seat)))
         (when (and p (composited-p seat))
           (setf (seat-pending seat) nil painted t)
-          (let ((*seat* seat)) (wm-composite wm (unless (eq p :full) p))))))))
+          (let ((*seat* seat)) (wm-composite wm (unless (eq p :full) p))))
+        ;; an overlay's own changes, box by box: they are thin and far apart
+        (dolist (o (seat-overlays seat))
+          (let ((boxes (shiftf (overlay-stale o) '())))
+            (when (and boxes (composited-p seat) (not (eq p :full)))
+              (setf painted t)
+              (let ((*seat* seat)) (dolist (b boxes) (wm-composite wm b))))))))))
+
+;;; ---- overlays --------------------------------------------------------------------------------
+;;; Something of the desk's own over all of it for a while -- the choice of a part of the screen (capture.lisp), a
+;;; countdown.  It draws on the composited screen, tinting what is there if it likes, and is asked about every pointer
+;;; event and key before the menu and the windows are.
+
+(defun wm-add-overlay (wm o)
+  "Put O on the current seat's screen.  O."
+  (push o (wm-overlays wm))
+  (wm-redraw wm)
+  o)
+
+(defun wm-remove-overlay (wm o)
+  (when (member o (wm-overlays wm))
+    (setf (wm-overlays wm) (remove o (wm-overlays wm)))
+    (wm-redraw wm)
+    t))
+
+(defun wm-picture-under (wm fb box)
+  "Draw on FB, a framebuffer the size of the current seat's screen, what its BOX would show without the overlays."
+  (let ((os (wm-overlays wm)) (copy (wm-frame-copy wm)))
+    (destructuring-bind (x y w h) box
+      (setf (wm-overlays wm) '())
+      (unwind-protect (glass:with-fb-clip (fb x y w h) (composite-whole wm fb box))
+        (setf (wm-overlays wm) os (wm-frame-copy wm) copy)))
+    fb))
+
+(defun window-picture (s)
+  "Window S by itself, its frame included and nothing over it: a new framebuffer the size of its WINDOW-BOX."
+  (destructuring-bind (x y w h) (window-box s)
+    (let ((fb (glass:make-framebuffer w h glass:+black+ :xrgb)) (cx (- (sx s) x)) (cy (- (sy s) y)))
+      (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s)
+                (lambda ()
+                  (if (= (surf-scale s) 1)
+                      (blit-fb (surf-fb s) cx cy fb)
+                      (progn
+                        (blit-fb-scaled (surf-fb s) cx cy fb (surf-scale s))
+                        (when (surf-detail-fn s)
+                          (multiple-value-bind (dx dy dfb box) (ignore-errors (funcall (surf-detail-fn s) (surf-scale s)))
+                            (when dfb
+                              (glass:with-fb-clip (fb cx cy (surf-cw s) (surf-ch s))
+                                (glass:with-fb-clip (fb (+ cx (if box (first box) 0)) (+ cy (if box (second box) 0))
+                                                        (if box (third box) w) (if box (fourth box) h))
+                                  (%blit-detail dfb (+ cx dx) (+ cy dy) fb))))))))))
+      fb)))
 
 ;;; ---- focus and the host keyboard --------------------------------------------------------------
 
@@ -851,6 +916,9 @@
     (unless (and (= w (glass:fb-width fb)) (= h (glass:fb-height fb)))
       (glass:fb-resize fb w h *wm-bg*)
       (setf (wm-menu wm) nil (wm-drag wm) nil (wm-drag-wire wm) nil (wm-drag-wire-box wm) nil)
+      (dolist (o (wm-overlays wm))                       ; laid out for the old screen: gone, and told so
+        (wm-remove-overlay wm o)
+        (when (overlay-gone o) (ignore-errors (funcall (overlay-gone o)))))
       ;; THE RACK turns with the screen: laid out again the other way (rack.lisp)
       (when (and (rack-p wm) (seat-home-p me))
         (setf (wm-rack-drag wm) nil (wm-rack-press wm) nil (wm-rack-lift wm) nil)
@@ -1159,6 +1227,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
     (setf (wm-last-mask wm) mask
           (seat-px (cur-seat wm)) x (seat-py (cur-seat wm)) y)
     (cond
+      ((some (lambda (o) (and (overlay-pointer o) (funcall (overlay-pointer o) mask x y))) (wm-overlays wm)))
       ;; an open menu has the pointer
       ((wm-menu wm) (menu-pointer wm (wm-menu wm) mask x y))
       ;; THE RACK's gestures (rack.lisp): a unit picked up, a press not yet decided, the bar dragged
@@ -1230,4 +1299,5 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
   "A key of SEAT's (default: the current seat, i.e. the home seat) goes to that seat's focus."
   (let* ((*seat* (or seat *seat*))
          (s (wm-focus wm)))
-    (when (and s (surf-on-key s)) (funcall (surf-on-key s) down keysym))))
+    (cond ((some (lambda (o) (and (overlay-key o) (funcall (overlay-key o) down keysym))) (wm-overlays wm)))
+          ((and s (surf-on-key s)) (funcall (surf-on-key s) down keysym)))))

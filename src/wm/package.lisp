@@ -11,6 +11,7 @@
 ;;;;   chrome.lisp  density, the OPEN LOOK title bar, blits, the menus' look
 ;;;;   wm.lisp      the window manager: windows, z-order, focus, compositing (damage, the move
 ;;;;                and scroll CopyRects, the wireframe), the pointer, menus, the tick
+;;;;   capture.lisp the choice of what to take a picture or a film of: the screen, a window, a part
 ;;;;   serve.lisp   SERVE-WM: the network thread and one compositor thread, as SERVE-DESK
 
 (defpackage #:glass.wm
@@ -20,6 +21,8 @@
    #:serve-wm #:start-wm #:stop-wm #:*wm-apps* #:*wm-optional-apps* #:wm-available-apps
    ;; embedding it (the same shape as glass.desk's MAKE-DESK / DESK-POINTER / DESK-TICK)
    #:make-wm #:wm-register-app #:wm-register-action #:wm-actions #:wm-open #:wm-retitle #:wm-pointer #:wm-key #:wm-tick #:wm-redraw #:wm-resize-screen
+   ;; choosing a part of the screen (capture.lisp)
+   #:wm-capture #:wm-capturing #:wm-capture-cancel #:wm-notice #:*capture-options* #:window-picture #:wm-picture-under
    ;; the rack (rack.lisp): windows as rack units, for a phone
    #:wm-set-layout #:wm-layout #:wm-set-obscured #:wm-obscured #:wm-set-density #:wm-density #:*density* #:wm-wants-fullscreen #:wm-set-fullscreen #:wm-fullscreen #:*rack-units-landscape* #:*rack-min-unit* #:*rack-max-units* #:*rack-title-scale* #:*wm-title-scale*
    #:wm-fb #:wm-surfaces #:wm-apps #:wm-focus #:wm-keyboard-fn
