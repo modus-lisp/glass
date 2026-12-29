@@ -77,13 +77,21 @@
 
 (defun zero-width-p (cp)
   (or (<= #x0300 cp #x036F) (<= #x1AB0 cp #x1AFF) (<= #x1DC0 cp #x1DFF)
-      (<= #x20D0 cp #x20FF) (<= #xFE20 cp #xFE2F) (<= #x200B cp #x200F) (= cp #xFEFF)))
+      (<= #x20D0 cp #x20FF) (<= #xFE20 cp #xFE2F) (<= #x200B cp #x200F) (<= #xFE00 cp #xFE0F) (= cp #xFEFF)))
+(defun emoji-wide-p (cp)
+  "The older symbols Unicode has as emoji, and so as wide, without being asked (Emoji_Presentation below 1F000)."
+  (and (<= #x231A cp #x2B55)
+       (or (<= cp #x231B) (<= #x23E9 cp #x23EC) (= cp #x23F0) (= cp #x23F3) (<= #x25FD cp #x25FE) (<= #x2614 cp #x2615)
+           (<= #x2648 cp #x2653) (= cp #x267F) (= cp #x2693) (= cp #x26A1) (<= #x26AA cp #x26AB) (<= #x26BD cp #x26BE)
+           (<= #x26C4 cp #x26C5) (= cp #x26CE) (= cp #x26D4) (= cp #x26EA) (<= #x26F2 cp #x26F3) (= cp #x26F5) (= cp #x26FA)
+           (= cp #x26FD) (= cp #x2705) (<= #x270A cp #x270B) (= cp #x2728) (= cp #x274C) (= cp #x274E) (<= #x2753 cp #x2755)
+           (= cp #x2757) (<= #x2795 cp #x2797) (= cp #x27B0) (= cp #x27BF) (<= #x2B1B cp #x2B1C) (= cp #x2B50) (= cp #x2B55))))
 (defun wide-p (cp)
   (or (<= #x1100 cp #x115F) (<= #x2E80 cp #x303E) (<= #x3041 cp #x33FF)
       (<= #x3400 cp #x4DBF) (<= #x4E00 cp #x9FFF) (<= #xA000 cp #xA4CF)
       (<= #xAC00 cp #xD7A3) (<= #xF900 cp #xFAFF) (<= #xFE30 cp #xFE4F)
       (<= #xFF00 cp #xFF60) (<= #xFFE0 cp #xFFE6)
-      (<= #x1F300 cp #x1FAFF) (<= #x1F000 cp #x1F0FF) (<= #x20000 cp #x3FFFD)))
+      (<= #x1F300 cp #x1FAFF) (<= #x1F000 cp #x1F0FF) (<= #x20000 cp #x3FFFD) (emoji-wide-p cp)))
 (defun char-width (cp)
   (cond ((< cp 32) 0) ((zero-width-p cp) 0) ((wide-p cp) 2) (t 1)))
 
@@ -172,11 +180,22 @@
     #x250C #x2514 #x253C #x23BA #x23BB #x2500 #x23BC #x23BD #x251C #x2524 #x2534 #x252C
     #x2502 #x2264 #x2265 #x03C0 #x2260 #x00A3 #x00B7))
 
+(defun as-emoji (tm)
+  "U+FE0F: the symbol just put is meant as an emoji, which is wide."
+  (let ((x (1- (terminal-cx tm))) (y (terminal-cy tm)))
+    (when (and (>= x 0) (< (1+ x) (terminal-cols tm)))
+      (let ((c (tchar tm x y)))
+        (when (and (<= #x203C (ch-code c) #x3299) (not (ch-wide-p c)) (not (ch-spacer-p c)))
+          (setf (tchar tm x y) (mkchar (ch-code c) (ch-bold-p c) :wide t)
+                (tchar tm (1+ x) y) (mkchar 0 (ch-bold-p c) :spacer t)
+                (tcolor tm (1+ x) y) (tcolor tm x y)
+                (terminal-cx tm) (if (terminal-autowrap tm) (+ x 2) (min (+ x 2) (1- (terminal-cols tm))))))))))
 (defun put-char (tm ch)
   (when (and (terminal-g0-graphics tm) (<= #x60 ch #x7E))
     (setf ch (aref *dec-graphics* (- ch #x60))))
   (setf (terminal-last-char tm) ch)
   (let ((w (char-width ch)))
+    (when (= ch #xFE0F) (as-emoji tm))
     (when (zerop w) (return-from put-char))          ; combining/zero-width: v1 drops it
     (when (> (+ (terminal-cx tm) w) (terminal-cols tm))   ; wrap if it won't fit
       (if (terminal-autowrap tm)

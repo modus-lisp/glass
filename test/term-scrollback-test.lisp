@@ -124,5 +124,18 @@
     (feed "x") (glass-term::render tm) (check "but when something is written it is" (glass-term:terminal-take-dirty tm))
     (feed "~c[2J" e) (check "a cleared screen has none" (null (glass-term::terminal-graphics tm)))))
 
+(format t "emoji~%")
+(let ((tm (glass-term::make-terminal :cols 8 :rows 3 :ppem 14 :nerd-font nil :pty (lambda (s) s))))
+  (flet ((at (&rest codes)
+           (loop for c across (format nil "~c[H~c[2J" (code-char 27) (code-char 27)) do (glass-term::feed-char tm c))
+           (dolist (c codes) (glass-term::feed-char tm (code-char c))) (glass-term::terminal-cx tm))
+         (wide (x) (glass-term::ch-wide-p (glass-term::tchar tm x 0))))
+    (check "a face is two cells" (and (= 2 (at #x1F923)) (wide 0)))
+    (check "a check mark too, a tick is one" (and (= 2 (at #x2705)) (= 1 (at #x2713))))
+    (check "a warning sign is one, as an emoji two"
+           (and (= 1 (at #x26A0)) (= 2 (at #x26A0 #xFE0F)) (wide 0) (= 3 (at #x26A0 #xFE0F 65)) (= 65 (glass-term::ch-code (glass-term::tchar tm 2 0)))))
+    (check "the mark alone, after a letter, twice and at the edge does no harm"
+           (and (= 0 (at #xFE0F)) (= 1 (at 65 #xFE0F)) (= 2 (at #x2764 #xFE0F #xFE0F)) (progn (at 65 65 65 65 65 65 65 #x2764 #xFE0F 66) t)))))
+
 (format t "~&TERM-SCROLLBACK ~:[FAILED (~d)~;all passed~*~]~%" (zerop *fails*) *fails*)
 (uiop:quit (if (zerop *fails*) 0 1))
