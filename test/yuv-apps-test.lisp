@@ -224,17 +224,24 @@
                (glass.desk::station-clock-app fb :damage (lambda (&rest box) (declare (ignore box)) (incf boxes)))
              (declare (ignore a b))
              (funcall dirty-p))
-           (values fb boxes))))
-  (multiple-value-bind (rx nx) (clock :xrgb)
-    (multiple-value-bind (ry ny) (clock :i420)
-      (check "an :I420 clock reports its damage as the :XRGB one does" (= nx ny))
-      (multiple-value-bind (m mean) (luma-stats rx ry)
-        (format t "~&    clock luma: max diff ~d, mean ~,2f~%" m mean)
-        ;; the same X8R8G8B8 drawing converted: luma exact, but for a second hand that moved
-        ;; between the two runs (the clock reads the wall clock)
-        (check "the dial is the reference's (mean luma diff < 1)" (< mean 1)))
-      (check "the face is white in the middle of a quadrant"
-             (<= (chan-diff (glass:fb-get ry 110 50) (glass:fb-get rx 110 50)) 8)))))
+           (list fb boxes)))
+       ;; no hand within two pixels: one goes over any given place, the second hand every minute
+       (plain-p (fb x y)
+         (loop for j from -2 to 2
+               always (loop for i from -2 to 2 always (> (luma (glass:fb-get fb (+ x i) (+ y j))) 225)))))
+  ;; both in one second: the clock reads the wall clock
+  (destructuring-bind ((rx nx) (ry ny))
+      (loop for at = (get-universal-time) for pair = (list (clock :xrgb) (clock :i420))
+            until (= at (get-universal-time)) finally (return pair))
+    (check "an :I420 clock reports its damage as the :XRGB one does" (= nx ny))
+    (multiple-value-bind (m mean) (luma-stats rx ry)
+      (format t "~&    clock luma: max diff ~d, mean ~,2f~%" m mean)
+      (check "the dial is the reference's (mean luma diff < 1)" (< mean 1)))   ; the same drawing, converted
+    (let ((at (loop for y from 30 to 130 by 5
+                    thereis (loop for x from 30 to 130 by 5
+                                  when (and (plain-p rx x y) (plain-p ry x y)) return (cons x y)))))
+      (check "the face is as white where no hand is"
+             (and at (<= (chan-diff (glass:fb-get ry (car at) (cdr at)) (glass:fb-get rx (car at) (cdr at))) 8))))))
 
 (format t "~&YUV-APPS: ~:[~d FAILED~;all passed~]~%" (zerop *fails*) *fails*)
 (uiop:quit (if (zerop *fails*) 0 1))
