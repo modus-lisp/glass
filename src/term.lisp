@@ -590,6 +590,69 @@
    fallback-font matching, which an image without the bundled fallback faces need not carry."
   (and font (let ((g (ignore-errors (scribe:font-glyph-index font code)))) (and g (plusp g)))))
 
+;;; LINES AND BLOCKS ARE DRAWN, not taken from a font: a cell's worth exactly, so that they meet.  A
+;;; font's are of its own line height, and in a cell of another they leave gaps or run over.
+(defparameter *box-arms*
+  '((#x2500 1 1 0 0) (#x2501 2 2 0 0) (#x2502 0 0 1 1) (#x2503 0 0 2 2) (#x250c 0 1 0 1) (#x250f 0 2 0 2)
+    (#x2510 1 0 0 1) (#x2513 2 0 0 2) (#x2514 0 1 1 0) (#x2517 0 2 2 0) (#x2518 1 0 1 0) (#x251b 2 0 2 0)
+    (#x251c 0 1 1 1) (#x2523 0 2 2 2) (#x2524 1 0 1 1) (#x252b 2 0 2 2) (#x252c 1 1 0 1) (#x2533 2 2 0 2)
+    (#x2534 1 1 1 0) (#x253b 2 2 2 0) (#x253c 1 1 1 1) (#x254b 2 2 2 2) (#x256d 0 1 0 1) (#x256e 1 0 0 1)
+    (#x256f 1 0 1 0) (#x2570 0 1 1 0) (#x2574 1 0 0 0) (#x2575 0 0 1 0) (#x2576 0 1 0 0) (#x2577 0 0 0 1)
+    (#x23bf 0 1 1 0))                                  ; and the corner Claude Code hangs a tool's answer on
+  "The arms of a line character, left right up down: 0 none, 1 light, 2 heavy.")
+(defparameter *box-dashes*
+  '((#x254c :h 2 1) (#x254d :h 2 2) (#x2504 :h 3 1) (#x2505 :h 3 2) (#x2508 :h 4 1) (#x2509 :h 4 2)
+    (#x254e :v 2 1) (#x254f :v 2 2) (#x2506 :v 3 1) (#x2507 :v 3 2) (#x250a :v 4 1) (#x250b :v 4 2))
+  "Which way, into how many pieces, how heavy.")
+(defparameter *quadrants* #(4 8 1 13 9 7 11 2 6 14) "U+2596 on: 1 the upper left, 2 the upper right, 4 and 8 below them.")
+
+(defun cell-glyph (code cw ch)
+  "The :SYM glyph of a line or block character, CW x CH, or NIL for any other."
+  (let ((cov nil) (line (max 1 (round ch 16))))
+    (labels ((fill-in (x0 y0 x1 y1 &optional (v 4096))
+               (unless cov (setf cov (make-array (* cw ch) :initial-element 0)))
+               (loop for y from (max 0 y0) below (min ch y1)
+                     do (loop for x from (max 0 x0) below (min cw x1) do (setf (aref cov (+ x (* y cw))) v))))
+             (part (n of size) (round (* n size) of)))
+      (cond
+        ((<= #x2581 code #x2588) (fill-in 0 (- ch (part (- code #x2580) 8 ch)) cw ch))
+        ((<= #x2589 code #x258f) (fill-in 0 0 (max 1 (part (- #x2590 code) 8 cw)) ch))
+        ((<= #x2591 code #x2593) (fill-in 0 0 cw ch (* 1024 (- code #x2590))))
+        ((<= #x2596 code #x259f)
+         (let ((q (aref *quadrants* (- code #x2596))) (mx (part 1 2 cw)) (my (part 1 2 ch)))
+           (when (logtest q 1) (fill-in 0 0 mx my)) (when (logtest q 2) (fill-in mx 0 cw my))
+           (when (logtest q 4) (fill-in 0 my mx ch)) (when (logtest q 8) (fill-in mx my cw ch))))
+        (t (case code
+             (#x2580 (fill-in 0 0 cw (part 1 2 ch)))
+             (#x2590 (fill-in (part 1 2 cw) 0 cw ch))
+             (#x2594 (fill-in 0 0 cw (max 1 (part 1 8 ch))))
+             (#x2595 (fill-in (- cw (max 1 (part 1 8 cw))) 0 cw ch))
+             (t (let ((arms (cdr (assoc code *box-arms*))) (dash (cdr (assoc code *box-dashes*))))
+                  (flet ((from (size w) (floor (- size (* w line)) 2)))
+                    (when arms
+                      (destructuring-bind (left right up down) arms
+                        (let* ((wh (max left right)) (wv (max up down)) (x (from cw (max 1 wv))) (y (from ch (max 1 wh)))
+                               (x1 (+ x (* line (max 1 wv)))) (y1 (+ y (* line (max 1 wh)))))
+                          (when (plusp left) (fill-in 0 y x1 y1)) (when (plusp right) (fill-in x y cw y1))
+                          (when (plusp up) (fill-in x 0 x1 y1)) (when (plusp down) (fill-in x y x1 ch))
+                          ;; a round corner: the pixels where the two arms meet are left out
+                          (when (<= #x256d code #x2570) (fill-in x y x1 y1 1400)))))
+                    (when dash
+                      (destructuring-bind (way n w) dash
+                        (dotimes (i n)
+                          (flet ((a (size) (part i n size)) (b (size) (max (+ 1 (part i n size)) (- (part (+ i 1) n size) (max 1 (floor size (* 3 n)))))))
+                            (if (eq way :h)
+                                (fill-in (a cw) (from ch w) (b cw) (+ (from ch w) (* w line)))
+                                (fill-in (from cw w) (a ch) (+ (from cw w) (* w line)) (b ch))))))))))))))
+    (and cov (list :sym cov cw ch 0 0))))
+
+(defparameter *stand-ins*
+  '((#x276f . #x203a) (#x276e . #x2039) (#x2714 . #x221a) (#x2713 . #x221a) (#x2717 . #xd7) (#x2718 . #xd7) (#x2715 . #xd7) (#x2716 . #xd7)
+    (#x23fa . #x25cf) (#x2b24 . #x25cf) (#x2722 . 42) (#x2733 . 42) (#x2736 . 42) (#x273b . 42) (#x273d . 42) (#x2731 . 42)
+    (#x25b6 . #x25ba) (#x23f5 . #x25ba) (#x25c0 . #x25c4) (#x23f4 . #x25c4) (#x23f8 . #x2016) (#x21b5 . #x2190) (#x23ce . #x2190)
+    (#x2610 . #x25a1) (#x25fb . #x25a1) (#x2611 . #x25a0) (#x2612 . #x25a0) (#x25fc . #x25a0) (#x2298 . #xf8) (#x26a0 . 33) (#x2139 . 105))
+  "What a character no font at hand has is drawn as: a mark that means the same.")
+
 (defun render-glyph (tm code)
   "Render CODE: colour (COLR emoji) -> (:color rgb alpha w h left top adv), else
    monochrome coverage -> (:mono cov w h left top adv), picking the primary mono
@@ -598,6 +661,7 @@
         (primary (terminal-font tm)) (ppem (terminal-ppem tm))
         (ef (terminal-emoji-font tm)) (nerd (terminal-nerd-font tm)))
     (cond
+      ((and (or (<= #x2500 code #x259f) (= code #x23bf)) (cell-glyph code (terminal-cell-w tm) (terminal-cell-h tm))))
       ((%font-covers-p primary code)
        (%mono-entry (multiple-value-list
                      (scribe:rasterize-glyph primary (scribe:font-glyph-index primary code) ppem))))
@@ -608,6 +672,8 @@
                       (scribe:rasterize-color-glyph ef (scribe:font-glyph-index ef code) ppem))))
       (t (let* ((f (or (ignore-errors (scribe:fallback-font-for-codepoint code)) primary))
                 (g (scribe:font-glyph-index f code)))
+           (when (and (or (null g) (zerop g)) (assoc code *stand-ins*))
+             (return-from render-glyph (render-glyph tm (cdr (assoc code *stand-ins*)))))
            (if (and g (plusp g) (scribe:color-glyph-p f g))   ; scribe's emoji fallback is now COLR
                (list* :color (multiple-value-list (scribe:rasterize-color-glyph f g ppem)))
                (%mono-entry (multiple-value-list (scribe:rasterize-glyph f g ppem)))))))))
