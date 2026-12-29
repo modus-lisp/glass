@@ -441,6 +441,42 @@ would not have to visit every call site in the tree."
   (fb-touch fb)
   fb)
 
+(defun fb-tint (fb x y w h color a &optional keep)
+  "COLOR over the rectangle (X,Y), W x H, of FB at opacity A in 256ths (clipped to the fb and any clip box), in either
+   format: a screen dimmed, a selection's veil.  Blended in the pixels' own values, not in light, which is what a dim
+   wants and three times as quick.  Pixels that are KEEP (X8R8G8B8, a video plane's key) stay."
+  (declare (type fixnum x y w h color a))
+  (let* ((fw (fb-width fb)) (fh (fb-height fb)) (clip (fb-clip fb))
+         (x0 (max 0 x (if clip (first clip) 0)))  (y0 (max 0 y (if clip (second clip) 0)))
+         (x1 (min fw (+ x w) (if clip (third clip) fw))) (y1 (min fh (+ y h) (if clip (fourth clip) fh)))
+         (a (max 0 (min 256 a))) (ia (- 256 a)))
+    (declare (type fixnum fw fh x0 y0 x1 y1 a ia))
+    (when (and (< x0 x1) (< y0 y1))
+      (if (eq (fb-format fb) :i420)
+          (flet ((plane (p stride v x0 y0 x1 y1)
+                   (declare (type (simple-array (unsigned-byte 8) (*)) p) (type fixnum stride v x0 y0 x1 y1))
+                   (let ((add (* v a)))
+                     (declare (type fixnum add))
+                     (loop for yy fixnum from y0 below y1
+                           do (loop for i fixnum from (+ (* yy stride) x0) below (+ (* yy stride) x1)
+                                    do (setf (aref p i) (ash (+ (* (aref p i) ia) add) -8)))))))
+            (let ((cw (fb-chroma-width fb)) (cx0 (ash x0 -1)) (cy0 (ash y0 -1)) (cx1 (ash (1+ x1) -1)) (cy1 (ash (1+ y1) -1)))
+              (plane (fb-y fb) fw (%rgb-y color) x0 y0 x1 y1)
+              (plane (fb-u fb) cw (%rgb-u color) cx0 cy0 cx1 cy1)
+              (plane (fb-v fb) cw (%rgb-v color) cx0 cy0 cx1 cy1)))
+          (let ((px (fb-pixels fb)) (rb (* (logand color #xff00ff) a)) (g (* (logand color #x00ff00) a)) (keep (or keep -1)))
+            (declare (type (simple-array (unsigned-byte 32) (*)) px) (type fixnum rb g keep))
+            (loop for yy fixnum from y0 below y1
+                  do (loop for i fixnum from (+ (* yy fw) x0) below (+ (* yy fw) x1)
+                           do (let ((p (aref px i)))
+                                (declare (type (unsigned-byte 32) p))
+                                (unless (= p keep)
+                                  (setf (aref px i)
+                                        (logior (logand #xff00ff (ash (+ (* (logand p #xff00ff) ia) rb) -8))
+                                                (logand #x00ff00 (ash (+ (* (logand p #x00ff00) ia) g) -8))))))))))
+      (fb-touch fb))
+    fb))
+
 (defun fb-move-rect (fb sx sy dx dy w h)
   "Translate the W x H block of FB's OWN pixels at (SX,SY) to (DX,DY) — in RAM, exactly
    what RFB's CopyRect does on the wire.  Ignores the clip box (the caller decides what
