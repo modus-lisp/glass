@@ -142,6 +142,10 @@
   (hist nil) (hist-start 0) (hist-count 0) (hist-max *scrollback-lines*)
   (view 0)
   (shift-key nil)                       ; keyboard: Shift held (Shift+PgUp/PgDn scroll back)?
+  (super-key nil)                       ; keyboard: Command, or the Windows key, held?
+  (paste-marks nil)                     ; the program wants to know what is pasted (?2004)
+  (sel nil) (sel-from nil) (sel-at 0)   ; what is selected: (FROM . TO), cells of the window counted from 0, TO not in
+                                        ; it; the cell a drag began at; when the button went down
   (dirty t))                            ; fb changed since the compositor last consumed it?
 
 (declaim (inline tidx tchar tcolor))
@@ -317,7 +321,8 @@
       (1000 (setf (terminal-mouse-mode tm) (and set-p :normal)))  ; mouse: press/release
       (1002 (setf (terminal-mouse-mode tm) (and set-p :button)))  ; + motion while pressed
       (1003 (setf (terminal-mouse-mode tm) (and set-p :any)))     ; + all motion
-      (1006 (setf (terminal-mouse-sgr tm) set-p)))))      ; SGR extended encoding
+      (1006 (setf (terminal-mouse-sgr tm) set-p))        ; SGR extended encoding
+      (2004 (setf (terminal-paste-marks tm) set-p)))))    ; bracketed paste
 
 (defun decsc (tm)
   (setf (terminal-dec-saved tm) (list (terminal-cx tm) (terminal-cy tm)
@@ -825,7 +830,7 @@
   "Move the window DELTA rows further back (negative: forward), within the scrollback."
   (let ((v (max 0 (min (terminal-hist-count tm) (+ (terminal-view tm) delta)))))
     (unless (= v (terminal-view tm))
-      (setf (terminal-view tm) v
+      (setf (terminal-view tm) v (terminal-sel tm) nil
             (terminal-gen tm) (logand (1+ (terminal-gen tm)) most-positive-fixnum)))))
 
 (defun render (tm)
@@ -850,6 +855,10 @@
         (return-from render nil))
       (when viewing
         (multiple-value-setq (chars colors) (view-grid tm)))
+      (when (terminal-sel tm)                            ; what is selected, the other way round
+        (setf colors (copy-seq colors))
+        (loop for i from (max 0 (car (terminal-sel tm))) below (min n (cdr (terminal-sel tm)))
+              do (setf (aref colors i) (mkcolor (color-bg (aref colors i)) (color-fg (aref colors i))))))
       (when (or (null dc) (/= (length dc) n))
         (setf dc (make-array n :element-type '(unsigned-byte 32))
               dco (make-array n :element-type '(unsigned-byte 64))
@@ -910,11 +919,19 @@
     ((member keysym '(#xffe3 #xffe4)) (setf (terminal-ctrl tm) down))   ; Control L/R
     ((member keysym '(#xffe9 #xffea #xffe7 #xffe8)) (setf (terminal-alt-key tm) down))  ; Alt, Meta
     ((member keysym '(#xffe1 #xffe2)) (setf (terminal-shift-key tm) down))           ; Shift L/R
+    ((member keysym '(#xffeb #xffec)) (setf (terminal-super-key tm) down))           ; Command, or the Windows key
     ((not down) nil)
     ;; Shift+PgUp / PgDn page the scrollback (the main screen only); the keys go no further
     ((and (terminal-shift-key tm) (member keysym '(#xff55 #xff56)) (null (terminal-alt tm)))
      (scroll-view tm (* (if (= keysym #xff55) 1 -1) (max 1 (1- (terminal-rows tm))))))
-    (t (scroll-view tm (- (terminal-view tm)))          ; typing: back to the live screen
+    ;; Command-C and -V, or Control-Shift-C and -V: the session's clipboard.  With Command held no key is the program's
+    ((and (or (terminal-super-key tm) (and (terminal-ctrl tm) (terminal-shift-key tm))) (member keysym '(#x43 #x63 3)))
+     (copy-selection tm))
+    ((and (or (terminal-super-key tm) (and (terminal-ctrl tm) (terminal-shift-key tm))) (member keysym '(#x56 #x76 22)))
+     (paste-clipboard tm))
+    ((terminal-super-key tm) nil)
+    (t (select-cells tm nil)
+       (scroll-view tm (- (terminal-view tm)))          ; typing: back to the live screen
        (let ((bytes (cond
                       ((%app-key tm keysym))
                       ((<= #xffbe keysym #xffc9) (aref *function-keys* (- keysym #xffbe)))
@@ -961,6 +978,92 @@
           (t (handler-case (progn (write-string (%utf8-octet-string string) p) (force-output p))
                (stream-error () (setf (terminal-exited tm) t)))))))
 
+;;; ---- selecting, copying, pasting ---------------------------------------------
+;;;
+;;; A drag selects, a double click a word, and the selection stays until the next press, key or
+;;; scroll.  When the program itself takes the mouse, Shift or Command held makes it the
+;;; terminal's.  Copying is asked for, not done by selecting: there is one clipboard, and what is
+;;; on it was put there on purpose.  The clipboard is glass/clipboard's, where that is loaded.
+
+(defun %clipboard (name &rest args)
+  "The function NAME of glass/clipboard, of the session's clipboard and ARGS; NIL without it."
+  (let ((f (find-symbol name :glass)) (session (find-symbol "SESSION-CLIPBOARD" :glass)))
+    (and f session (fboundp f) (fboundp session) (apply f (funcall session) args))))
+
+(defun select-cells (tm from &optional (to from))
+  "The cells from FROM up to TO are selected; none if FROM is NIL."
+  (let ((new (and from (< from to) (cons from to))))
+    (unless (equal new (terminal-sel tm))
+      (setf (terminal-sel tm) new
+            (terminal-gen tm) (logand (1+ (terminal-gen tm)) most-positive-fixnum)))))
+
+(defun %shown-chars (tm)
+  (if (plusp (terminal-view tm)) (values (view-grid tm)) (terminal-chars tm)))
+
+(defun selected-text (tm)
+  "What is selected, or NIL.  A row whose last cell is written goes on in the next one, as a long
+   address does; others end where their text does."
+  (let ((sel (terminal-sel tm)))
+    (when sel
+      (let* ((cols (terminal-cols tm)) (chars (%shown-chars tm)) (end (min (cdr sel) (length chars))))
+        (with-output-to-string (o)
+          (loop for y from (floor (car sel) cols) to (floor (max 0 (1- end)) cols)
+                do (let* ((a (max (car sel) (* y cols))) (b (min end (* (1+ y) cols)))
+                          (text (with-output-to-string (r)
+                                  (loop for i from a below b
+                                        do (let ((c (aref chars i)))
+                                             (unless (ch-spacer-p c)
+                                               (write-char (if (< 31 (ch-code c) #x110000) (code-char (ch-code c)) #\Space) r))))))
+                          (cut (string-right-trim " " text)))
+                     (write-string (if (< b end) cut text) o)
+                     (when (and (< b end) (< (length cut) (length text))) (terpri o)))))))))
+
+(defun copy-selection (tm)
+  "What is selected goes on the session's clipboard: T if there was something."
+  (let ((text (selected-text tm)))
+    (when (and text (string/= text "")) (%clipboard "CLIPBOARD-SET" text) t)))
+
+(defun paste-text (tm text)
+  "TEXT as if it were typed, but told apart from typing for a program that asked for that; and no
+   character that would command the terminal or end the marks."
+  (let* ((e (code-char 27))
+         (clean (with-output-to-string (o)
+                  (loop for (c next) on (coerce text 'list)
+                        do (cond ((char= c #\Return) (unless (eql next #\Newline) (write-char #\Return o)))
+                                 ((char= c #\Newline) (write-char #\Return o))
+                                 ((or (char= c #\Tab) (not (or (< (char-code c) 32) (<= 127 (char-code c) 159)))) (write-char c o)))))))
+    (scroll-view tm (- (terminal-view tm)))
+    (term-send tm (if (terminal-paste-marks tm) (format nil "~c[200~~~a~c[201~~" e clean e) clean))))
+
+(defun paste-clipboard (tm)
+  (let ((text (%clipboard "CLIPBOARD-TEXT"))) (when (and text (string/= text "")) (paste-text tm text))))
+
+(defun %word-at (tm i)
+  "The first cell of the word that has the cell I, and the one after it."
+  (let* ((chars (%shown-chars tm)) (n (length chars)))
+    (flet ((in (k) (and (< -1 k n) (let ((c (aref chars k))) (or (ch-spacer-p c) (< 32 (ch-code c)))))))
+      (if (in i)
+          (values (loop for k downfrom i while (in (1- k)) finally (return k))
+                  (loop for k from i while (in k) finally (return k)))
+          (values i i)))))
+
+(defun select-by-mouse (tm mask lx ly)
+  "A pointer event that is the terminal's own."
+  (let* ((cols (terminal-cols tm)) (cw (terminal-cell-w tm))
+         (x (max 0 (min cols (floor lx cw)))) (y (max 0 (min (1- (terminal-rows tm)) (floor ly (terminal-cell-h tm)))))
+         (at (+ (* y cols) (min x (1- cols)))) (now (get-internal-real-time)))
+    (cond ((not (logtest mask 1)) (when (terminal-sel-from tm) (setf (terminal-sel-from tm) nil (terminal-sel-at tm) (cons at now))))
+          ((terminal-sel-from tm)
+           (let ((from (terminal-sel-from tm)))
+             (cond ((eq from :word))
+                   ((>= at from) (select-cells tm from (if (= at from) at (1+ at))))
+                   (t (select-cells tm at (1+ from))))))
+          ((and (consp (terminal-sel-at tm)) (= at (car (terminal-sel-at tm)))
+                (< (- now (cdr (terminal-sel-at tm))) (floor internal-time-units-per-second 2)))
+           (multiple-value-bind (a b) (%word-at tm at) (select-cells tm a b))
+           (setf (terminal-sel-from tm) :word))
+          (t (select-cells tm nil) (setf (terminal-sel-from tm) at)))))
+
 (defun mouse-send (tm cb col row press-p)
   (term-send tm
              (if (terminal-mouse-sgr tm)
@@ -977,6 +1080,8 @@
   (when (and (null (terminal-mouse-mode tm)) (null (terminal-alt tm)))
     (when (logtest mask 8) (scroll-view tm 3))
     (when (logtest mask 16) (scroll-view tm -3)))
+  (when (or (terminal-sel-from tm) (null (terminal-mouse-mode tm)) (terminal-shift-key tm) (terminal-super-key tm))
+    (return-from on-mouse (select-by-mouse tm mask lx ly)))
   (when (terminal-mouse-mode tm)
     (let* ((col (max 1 (1+ (floor lx (terminal-cell-w tm)))))
            (row (max 1 (1+ (floor ly (terminal-cell-h tm)))))
