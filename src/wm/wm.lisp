@@ -120,6 +120,7 @@
   (label nil)                           ; the application it is a window of (WM-OPEN's label): TITLE may change
   (title-fn nil)                        ; (lambda ()) -> its title now, asked at each tick; NIL: TITLE stays
   (props-fn nil)                        ; (lambda ()): the settings button in its title bar was pressed; NIL: no button
+  (ask-fn nil)                          ; (lambda ()): someone wants it closed, which it does or not (unsaved work); NIL: it is closed
   (scale 1)                             ; DENSITY: screen pixels to one of its own -- the WM's density for an
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
   (err-count 0))
@@ -812,11 +813,11 @@
              (x (max (wm-border) (min (+ 40 c) (- sw w (wm-border)))))
              (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border))))))
         (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn drag-p
-                              fullscreen-p detail-fn title-fn props-fn)
+                              fullscreen-p detail-fn title-fn props-fn ask-fn)
             (let ((*density* (if aware d 1))) (funcall make-fn fb))
           (setf (wm-cascade wm) (mod (+ c 28) 200))
           (let ((s (%make-surf :fb fb :x x :y y :title (or (and title-fn (ignore-errors (funcall title-fn))) lbl)
-                               :label lbl :title-fn title-fn :props-fn props-fn :on-key on-key :on-pointer on-pointer
+                               :label lbl :title-fn title-fn :props-fn props-fn :ask-fn ask-fn :on-key on-key :on-pointer on-pointer
                                :dirty-p dirty-p :copy-p copy-p :close-fn close-fn
                                :resize-fn resize-fn :text-p (and text-p t)
                                :selection-fn selection-fn :drag-p drag-p :fullscreen-p fullscreen-p
@@ -850,6 +851,10 @@
   (let ((box (window-box s)))
     (with-others-damaged (wm s) (%forget wm s))
     (if (rack-p wm) (rack-closed wm) (wm-composite wm box))))
+
+(defun wm-ask-close (wm s)
+  "The close box, or the menu: S is asked if it wants to be, and closed otherwise."
+  (if (surf-ask-fn s) (funcall (surf-ask-fn s)) (wm-close wm s)))
 
 (defun wm-raise (wm s)
   (unless (eq s (wm-topmost wm))
@@ -1141,7 +1146,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
       (append (selection-menu-items s)
               (props-menu-items s)
               (rack-menu-items wm s)
-              (list (cons "Close" (lambda () (wm-close wm s)))))))
+              (list (cons "Close" (lambda () (wm-ask-close wm s)))))))
   (append
    (selection-menu-items s)
    (props-menu-items s)
@@ -1149,7 +1154,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
      (list (cons (if (surf-saved-geom s) "Restore Size" "Full Size") (lambda () (wm-fullsize wm s)))))
    (list (cons "Back" (lambda () (wm-lower wm s)))
          (cons "Refresh" (lambda () (wm-composite wm nil)))
-         (cons "Quit" (lambda () (wm-close wm s))))))
+         (cons "Quit" (lambda () (wm-ask-close wm s))))))
 
 (defun wm-open-window-menu (wm s cx cy mask px py)
   "The Window Menu just below S's title bar (content top-left CX,CY), opened by a press at PX,PY."
@@ -1277,7 +1282,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
            ((member region '(:winmenu :close :props :resize :title :frame))
             (when (logtest pressed 1)
               (case region
-                (:close (wm-close wm s))
+                (:close (wm-ask-close wm s))
                 (t
                  (%focus wm s :keyboard nil)
                  (wm-raise wm s)

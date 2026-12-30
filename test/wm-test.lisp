@@ -193,6 +193,20 @@
            (and (glass.wm::%superseded-p wm (first q) (rest q))
                 (not (glass.wm::%superseded-p wm (third q) nil))))))
 
+;;; a window that is asked before it is closed
+(let* ((wm (glass.wm:make-wm (glass:make-framebuffer 800 600))) (asked 0) (closed 0))
+  (glass.wm:wm-register-app wm "Asked" (lambda (fb) (declare (ignore fb))
+                                         (values nil nil (lambda () nil) nil (lambda () (incf closed)) nil nil nil nil nil nil nil nil (lambda () (incf asked))))
+                            :width 400 :height 200)
+  (let ((s (glass.wm:wm-open wm "Asked")))
+    (multiple-value-bind (x y n) (glass.wm::wm-close-button-box (glass.wm::surf-cw s))
+      (let ((x (+ (glass.wm::surf-x s) x (floor n 2))) (y (+ (- (glass.wm::surf-y s) (glass.wm::wm-titleh)) y (floor n 2)))) (ptr wm 1 x y) (ptr wm 0 x y)))
+    (check "the close box asks it, and it stays" (and (= asked 1) (= closed 0) (member s (glass.wm:wm-surfaces wm)) t))
+    (funcall (cdr (assoc "Quit" (glass.wm::window-menu-items wm s) :test #'string=)))
+    (check "so does the menu" (and (= asked 2) (= closed 0) (member s (glass.wm:wm-surfaces wm)) t))
+    (glass.wm::wm-close wm s)
+    (check "it goes when it wants to" (and (= asked 2) (= closed 1) (not (member s (glass.wm:wm-surfaces wm)))))))
+
 ;;; a window's title and its settings button
 (let* ((wm (glass.wm:make-wm (glass:make-framebuffer 800 600))) (title "Linux ABI: one") (pressed 0))
   (glass.wm:wm-register-app wm "Linux ABI" (lambda (fb) (declare (ignore fb))
