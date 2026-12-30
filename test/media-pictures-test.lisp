@@ -274,7 +274,7 @@
       (check "a tap on Pictures shows it at once (the first paint does not wait for a decode)"
              (< (- (now) t0) 0.5)))
     (let ((pn (first *panels*)))
-      (check "the Pictures tab is the one marked" (= (glass:fb-get fb 400 34) glass.desk::+ra-on+))
+      (check "the Pictures tab is the one marked" (= (glass:fb-get fb 400 6) (glass:look :well)))
       (check "it opens on the folder GLASS_PICTURES names"
              (same-dir (glass.desk:pictures-folder pn) *root*))
       (check "the first page: the subfolder, then pictures, whole cells at least 36 px, labelled by name"
@@ -392,7 +392,7 @@
       (let ((glass.desk::*pictures-relist-seconds* 0)) (funcall dirty-p))
       ;; the other tabs still work, and Pictures stays painted while hidden
       (tap on-pointer 240 18) (funcall dirty-p)
-      (check "Stations is the middle tab" (= (glass:fb-get fb 240 34) glass.desk::+ra-on+))
+      (check "Stations is the middle tab" (= (glass:fb-get fb 240 6) (glass:look :well)))
       (tap on-pointer 400 18)
       (check "and back on Pictures it shows at once" (funcall dirty-p))
       (let ((th (glass.desk::pictures-thread pn)))
@@ -435,7 +435,7 @@
     (funcall dirty-p)
     (let ((pn (first *panels*)))
       (check "MEDIA-SHOW on an open Media: Pictures comes forward, marked"
-             (and pn (= (glass:fb-get fb 400 34) glass.desk::+ra-on+)))
+             (and pn (= (glass:fb-get fb 400 6) (glass:look :well))))
       (check "on the file's folder, the file open in the viewer"
              (and pn (same-dir (glass.desk:pictures-folder pn) (in "trip/"))
                   (eq :view (glass.desk:pictures-mode pn))

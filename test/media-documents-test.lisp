@@ -196,7 +196,7 @@
       (funcall dirty-p)
       (check "a tap on Documents shows it at once (the first paint does not wait for a PDF)" (< (- (now) t0) 0.5)))
     (let ((pn (first *panels*)))
-      (check "the Documents tab is the one marked" (= (glass:fb-get fb 400 34) glass.desk::+ra-on+))
+      (check "the Documents tab is the one marked" (= (glass:fb-get fb 400 6) (glass:look :well)))
       (check "it opens on the folder GLASS_DOCUMENTS names" (same-dir (glass.desk:folder-path pn) *root*))
       (check "the first page: rows, the subfolder first, whole rows the target, at least 48 px tall"
              (let ((cells (remove-if (lambda (tg) (member (glass.desk::rt-label tg) '("Previous page" "Next page")
@@ -354,7 +354,7 @@
       (funcall dirty-p)
       ;; the other tabs still work, and Documents stays painted while hidden
       (tap on-pointer 240 18) (funcall dirty-p)
-      (check "Stations is the middle tab" (= (glass:fb-get fb 240 34) glass.desk::+ra-on+))
+      (check "Stations is the middle tab" (= (glass:fb-get fb 240 6) (glass:look :well)))
       (tap on-pointer 400 18)
       (check "and back on Documents it shows at once" (funcall dirty-p))
       (let ((th (glass.desk:folder-thread pn)))
@@ -455,7 +455,7 @@
     (tap p 350 18) (funcall dirty-p)
     (check "and at phone width each is a 100-px fingertip target, Documents' the last"
            (and (eq (glass.desk::%media-tab-at '(:music :stations :pictures :documents) 400 350) :documents)
-                (= (glass:fb-get fb 350 34) glass.desk::+ra-on+)))
+                (= (glass:fb-get fb 350 6) (glass:look :well))))
     (shot fb "documents-four-tabs-400x700.png")
     (funcall close-fn)))
 

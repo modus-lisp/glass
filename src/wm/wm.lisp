@@ -106,6 +106,7 @@
   fb (x 60) (y 60) (title "window")
   (z 0)                                 ; own place in the stack: a ticket from the WM's z counter
   (deco-fb nil) (deco-w -1)             ; cached title bar, and the width it was drawn for
+  (deco-on nil)                         ; the same for a seat whose keyboard it has, where that looks different
   on-key on-pointer dirty-p copy-p close-fn resize-fn
   (text-p nil)
   (selection-fn nil)                    ; () -> what the window has highlighted now, or NIL
@@ -121,6 +122,7 @@
   (title-fn nil)                        ; (lambda ()) -> its title now, asked at each tick; NIL: TITLE stays
   (props-fn nil)                        ; (lambda ()): the settings button in its title bar was pressed; NIL: no button
   (ask-fn nil)                          ; (lambda ()): someone wants it closed, which it does or not (unsaved work); NIL: it is closed
+  (pin nil)                             ; a menu kept open by its pushpin (WM-PIN-MENU), not an application's window
   (scale 1)                             ; DENSITY: screen pixels to one of its own -- the WM's density for an
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
   (err-count 0))
@@ -170,6 +172,7 @@
    (drag      :initform nil :accessor seat-drag)        ; (surf :move dx dy) | (surf :resize x0 y0 cw0 ch0)
    (drag-wire :initform nil :accessor seat-drag-wire)   ; this drag went wireframe (the link lagged)
    (drag-wire-box :initform nil :accessor seat-drag-wire-box)
+   (last-click :initform nil :accessor seat-last-click)  ; (surf x y time): a press on a title bar, not dragged since
    (menu      :initform nil :accessor seat-menu)        ; the open menu tree's root
    (overlays  :initform '() :accessor seat-overlays)    ; what lies over everything, the last put on first (OVERLAY)
    ;; its composite
@@ -297,6 +300,28 @@
 
 (defun wm-redraw (wm) (setf (wm-pending wm) :full))
 
+(defun wm-set-look (wm look)
+  "Everything in LOOK (:LIGHT or :DARK, *WM-LOOKS*) from the next tick, for every seat."
+  (glass:use-look look)
+  (dolist (s (wm-surfaces wm))
+    (forget-deco s)
+    ;; an application lays itself out again, and draws, when its window's size is set
+    (when (surf-resize-fn s) (handler-case (surf-resize s (surf-cw s) (surf-ch s)) (error (e) (note-surface-error wm s e)))))
+  (dolist (seat (wm-seats wm))
+    (when (seat-menu seat)
+      (dolist (m (wm-menu-chain (seat-menu seat))) (let ((*wm-scale* (wm-menu-scale m))) (wm-menu-render m))))
+    (setf (seat-pending seat) :full (seat-copy-bases seat) nil))
+  look)
+
+(defun wm-register-look (wm &optional kept)
+  "Look on the root menu, a menu of the looks there are.  KEPT: called with the one chosen, to remember it."
+  (wm-register-action wm "Look"
+                      (list* :submenu (mapcar (lambda (l)
+                                                (let ((look (first l)))
+                                                  (cons (string-capitalize look)
+                                                        (lambda () (wm-set-look wm look) (when kept (funcall kept look))))))
+                                              *wm-looks*))))
+
 (defun screen-w (wm) (glass:fb-width (wm-fb wm)))
 (defun screen-h (wm) (glass:fb-height (wm-fb wm)))
 
@@ -421,22 +446,37 @@
 
 (defun window-box (s) (window-box-at s (sx s) (sy s)))
 
-(defun surf-deco (s)
+(defun forget-deco (s) (setf (surf-deco-fb s) nil (surf-deco-on s) nil))
+
+(defun surf-deco (s &optional focus)
+  "S's title bar; FOCUS: as it is with the keyboard."
   (when (zerop (wm-titleh)) (return-from surf-deco nil))     ; no title bars (the rack)
   (let ((cw (surf-cw s)))
-    (when (or (null (surf-deco-fb s)) (/= cw (surf-deco-w s)))
-      (setf (surf-deco-fb s) (wm-render-titlebar (surf-title s) cw :props (surf-props-fn s)) (surf-deco-w s) cw))
-    (surf-deco-fb s)))
+    (unless (= cw (surf-deco-w s)) (forget-deco s) (setf (surf-deco-w s) cw))
+    (flet ((bar (on) (wm-render-titlebar (surf-title s) cw :props (surf-props-fn s) :pin (surf-pin s) :focus on)))
+      (if (and focus (glass:relief-p))
+          (or (surf-deco-on s) (setf (surf-deco-on s) (bar t)))
+          (or (surf-deco-fb s) (setf (surf-deco-fb s) (bar nil)))))))
+
+(defun sunk-p (s)
+  "Is S's content of another colour than its frame -- a page, a terminal, a picture?  Then it is a pane sunk in it."
+  (and (glass:relief-p)
+       (let ((c (glass:fb-get (surf-fb s) 0 0)) (p *wm-paper*))
+         (loop for i in '(0 8 16) thereis (> (abs (- (ldb (byte 8 i) c) (ldb (byte 8 i) p))) 4)))))
+
+(defun damage-title (seat s)
+  "S's title bar and the frame above it, on SEAT."
+  (let ((*seat* seat))
+    (seat-damage seat (list (- (sx s) (wm-border)) (- (sy s) (wm-titleh) (wm-border))
+                            (+ (surf-cw s) (* 2 (wm-border))) (+ (wm-titleh) (wm-border))))))
 
 (defun wm-retitle (wm s title)
   "S is called TITLE from now on; its title bar is drawn again where it changed."
   (unless (string= title (surf-title s))
-    (setf (surf-title s) title (surf-deco-fb s) nil)
+    (setf (surf-title s) title)
+    (forget-deco s)
     (unless (rack-p wm)
-      (dolist (seat (wm-seats wm))
-        (let ((*seat* seat))
-          (seat-damage seat (list (- (sx s) (wm-border)) (- (sy s) (wm-titleh) (wm-border))
-                                  (+ (surf-cw s) (* 2 (wm-border))) (+ (wm-titleh) (wm-border)))))))))
+      (dolist (seat (wm-seats wm)) (damage-title seat s)))))
 
 (defun wm-topmost (wm) (first (stack wm)))
 
@@ -453,6 +493,7 @@
 (defun obstructed-p (wm s boxes)
   "Does anything drawn after S land on any of BOXES?  An overlay may tint what it does not cover: always."
   (let ((above (boxes-above wm s)))
+    (when (glass:relief-p) (setf above (mapcar #'cast-box above)))
     (or (and (wm-overlays wm) t)
         (and above (some (lambda (b) (some (lambda (a) (boxes-overlap-p a b)) above)) (remove nil boxes)) t))))
 
@@ -487,7 +528,7 @@
         for new = (and (member s (wm-surfaces wm)) (seat-window-box seat s))
         do (when (or (not (equal old new))
                      (and restack (not (let ((*seat* seat)) (view-of s)))))
-             (seat-damage seat (box-union (list old new))))))
+             (seat-damage seat (cast-box (box-union (list old new)))))))
 
 (defmacro with-others-damaged ((wm s &rest keys) &body body)
   "BODY changes S in a way the other seats may see; damage them where it was and where it is."
@@ -595,7 +636,8 @@
 (defun draw-surface (wm s fb)
   (let ((cx (sx s)) (cy (sy s)))
     (%place-video s fb cx cy)
-    (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s)
+    (unless (rack-p wm) (destructuring-bind (x y w h) (window-box s) (wm-shadow fb x y w h)))
+    (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s (eq s (wm-focus wm)))
               (lambda ()
                 (let ((c (and (= (surf-scale s) 1) (ignore-errors (surf-screen-copy wm s fb))))
                       (cur (wm-frame-copy wm)))
@@ -619,7 +661,8 @@
                                   (glass:with-fb-clip (fb (+ cx (first box)) (+ cy (second box))
                                                           (third box) (fourth box))
                                     (%blit-detail dfb (+ cx dx) (+ cy dy) fb))
-                                  (%blit-detail dfb (+ cx dx) (+ cy dy) fb))))))))))))
+                                  (%blit-detail dfb (+ cx dx) (+ cy dy) fb)))))))))
+              :rule (cond ((surf-pin s) nil) ((eq s (wm-focus wm)) :focus) (t t)) :corners (surf-resize-fn s) :sunk (sunk-p s))))
 
 (defun composite-scroll (wm fb box)
   "Paint this composite as a window's scroll -- move what the screen holds, blit only the strip
@@ -644,7 +687,7 @@
 (defun composite-whole (wm fb box)
   "Rebuild BOX (NIL = the screen) bottom up: workspace, windows, wireframe, menus."
   (unless (covered-p wm box)
-    (glass:fb-fill fb (if (rack-p wm) *rack-panel* *wm-bg*)))   ; the rack: filler, not a workspace
+    (if (rack-p wm) (glass:fb-fill fb *rack-panel*) (draw-workspace fb)))   ; the rack: filler, not a workspace
   (if (rack-p wm)
       (rack-draw-units wm fb)
       (dolist (s (reverse (stack wm)))
@@ -659,12 +702,17 @@
                         glass:+black+ t1))))
   (when-let (menu (wm-menu wm))
     (dolist (m (wm-menu-chain menu))
+      (destructuring-bind (x y w h) (wm-menu-box m) (wm-shadow fb x y w h 72))
       (blit-fb (wm-menu-fb m) (wm-menu-x m) (wm-menu-y m) fb)))
   (dolist (o (reverse (wm-overlays wm)))
     (handler-case (funcall (overlay-draw o) fb)
       (error (e) (ignore-errors (format *error-output* "~&glass wm: overlay: ~a~%" e))))))
 
 (defun wm-composite (wm &optional damage copy)
+  "Redraw the current seat's screen, or where DAMAGE and its shadow are; COPY as %COMPOSITE takes it."
+  (%composite wm (cast-box damage) copy))
+
+(defun %composite (wm &optional damage copy)
   "Redraw the current seat's screen -- only DAMAGE (x y w h) when given -- and mark the frame for
    the senders, with COPY (sx sy dx dy w h) when the composite moved a window.  A scroll hint
    found while painting rides when there is no explicit COPY."
@@ -722,13 +770,13 @@
       (let ((p (seat-pending seat)))
         (when (and p (composited-p seat))
           (setf (seat-pending seat) nil painted t)
-          (let ((*seat* seat)) (wm-composite wm (unless (eq p :full) p))))
+          (let ((*seat* seat)) (%composite wm (unless (eq p :full) p))))
         ;; an overlay's own changes, box by box: they are thin and far apart
         (dolist (o (seat-overlays seat))
           (let ((boxes (shiftf (overlay-stale o) '())))
             (when (and boxes (composited-p seat) (not (eq p :full)))
               (setf painted t)
-              (let ((*seat* seat)) (dolist (b boxes) (wm-composite wm b))))))))))
+              (let ((*seat* seat)) (dolist (b boxes) (%composite wm b))))))))))
 
 ;;; ---- overlays --------------------------------------------------------------------------------
 ;;; Something of the desk's own over all of it for a while -- the choice of a part of the screen (capture.lisp), a
@@ -772,7 +820,8 @@
                               (glass:with-fb-clip (fb cx cy (surf-cw s) (surf-ch s))
                                 (glass:with-fb-clip (fb (+ cx (if box (first box) 0)) (+ cy (if box (second box) 0))
                                                         (if box (third box) w) (if box (fourth box) h))
-                                  (%blit-detail dfb (+ cx dx) (+ cy dy) fb))))))))))
+                                  (%blit-detail dfb (+ cx dx) (+ cy dy) fb)))))))))
+                :rule (not (surf-pin s)) :corners (surf-resize-fn s) :sunk (sunk-p s))
       fb)))
 
 ;;; ---- focus and the host keyboard --------------------------------------------------------------
@@ -782,9 +831,12 @@
    follows: up while the focused window takes text, down otherwise; FORCE says it again even if
    unchanged (a tap into a text window after the keyboard was swiped away by hand should bring it
    back).  Without KEYBOARD (a title-bar press) the hint is not raised: picking a window up to
-   move it is not asking to type, and taking it from another window puts the keyboard away."
+   move it is not asking to type, and taking it from another window puts the keyboard away.
+   The title bars show who has the keys: the one that had them and the one that has are drawn again."
   (let ((was (wm-focus wm)))
     (setf (wm-focus wm) s)
+    (unless (or (eq s was) (rack-p wm) (zerop (wm-titleh)))
+      (dolist (w (list s was)) (when (member w (wm-surfaces wm)) (damage-title (cur-seat wm) w))))
     (let ((want (cond ((null s) nil)
                       (keyboard (and (surf-text-p s) t))
                       ((eq s was) (wm-keyboard-up wm))
@@ -828,8 +880,8 @@
             (if (rack-p wm)
                 (rack-opened wm s w h)
                 (progn
-                  (damage wm (window-box s))
-                  (loop for (seat . box) in (others-boxes wm s) do (seat-damage seat box))))
+                  (damage wm (cast-box (window-box s)))
+                  (loop for (seat . box) in (others-boxes wm s) do (seat-damage seat (cast-box box)))))
             s))))))
 
 (defun %forget (wm s)
@@ -866,9 +918,10 @@
   (seat-restack wm s (- (incf (wm-zclock wm))))
   (wm-composite wm (window-box s)))
 
-(defun wm-resize (wm s w h)
+(defun wm-resize (wm s w h &key right bottom)
   "Resize S's content to W x H (clamped), through its RESIZE-FN, and repaint old and new -- on
-   every seat, a window's size being the session's."
+   every seat, a window's size being the session's.  RIGHT, BOTTOM: where those edges of its content stay, for a
+   resize by a corner on the other side; NIL: the left and the top stay."
   (when (surf-resize-fn s)
     (let ((w (max 32 (min w (- (screen-w wm) (* 2 (wm-border))))))
           (h (max 32 (min h (- (screen-h wm) (wm-titleh) (* 2 (wm-border)))))))
@@ -876,7 +929,10 @@
         (let ((old (window-box s)))
           (with-others-damaged (wm s)
             (handler-case (surf-resize s w h)
-              (error (e) (note-surface-error wm s e))))
+              (error (e) (note-surface-error wm s e)))
+            ;; by the size it took, not the one it was asked for: a terminal's is whole characters
+            (when (or right bottom)
+              (seat-move wm s (if right (- right (surf-cw s)) (sx s)) (if bottom (- bottom (surf-ch s)) (sy s)))))
           (forget-copy-bases wm s)
           (wm-composite wm (box-union (list old (window-box s)))))))))
 
@@ -951,30 +1007,40 @@
 
 ;;; ---- hit test --------------------------------------------------------------------------------
 
+(defun %corner-at (x y cx cy cw ch b rz)
+  "The resize corner at (X,Y) of a window whose content is CX CY CW CH, or NIL: an L of the frame B thick, its arms RZ long -- and for a finger the
+   bottom right corner of the content too."
+  (let* ((l (- x (- cx b))) (r (- (+ cx cw b -1) x))              ; how far in from each side of the frame
+         (u (- y (- cy (wm-titleh) b))) (d (- (+ cy ch b -1) y))
+         (h (min l r)) (v (min u d)))
+    (cond ((and (< h rz) (< v rz) (or (< h b) (< v b)))
+           (if (<= r l) (if (<= d u) :resize :resize-ne) (if (<= d u) :resize-sw :resize-nw)))
+          ((and (or (> *wm-scale* 1) (< b 3)) (< r (+ b rz)) (< d (+ b rz))) :resize))))
+
 (defun wm-hit (wm x y)
   "The topmost window at (X,Y) on the current seat: (values S REGION CX CY CW CH), REGION one of
-   :WINMENU (the wedge), :CLOSE (the close box), :PROPS (the settings button), :RESIZE (the bottom-right corner of a resizable
-   window), :TITLE or :CONTENT; NIL over the workspace."
+   :WINMENU (the window menu's button), :CLOSE (the close box), :PROPS (the settings button), :RESIZE or
+   :RESIZE-SW, -NE or -NW (a corner of a resizable window, :RESIZE the bottom right), :TITLE, :CONTENT or :FRAME;
+   NIL over the workspace."
   (dolist (s (stack wm) nil)
     (let* ((cx (sx s)) (cy (sy s)) (cw (surf-cw s)) (ch (surf-ch s))
            (ty (- cy (wm-titleh))) (b (wm-border))
-           (rz (max 6 (round (* 16 *wm-scale*)))))
+           (rz (max 6 (round (* 16 *wm-scale*)))) (buttons (title-buttons-p)))
       (multiple-value-bind (bx by bs) (wm-menu-button-box)
         (multiple-value-bind (kx ky ks) (wm-close-button-box cw)
           (let ((region
                   (cond
                     ((not (and (<= (- cx b) x (+ cx cw b -1)) (<= (- ty b) y (+ cy ch b -1)))) nil)
                     ((and (<= (+ cx bx) x (+ cx bx bs)) (<= (+ ty by) y (+ ty by bs))) :winmenu)
-                    ((and (> cw (* 4 (wm-titleh)))
+                    ((and buttons (not (surf-pin s)) (> cw (* 4 (wm-titleh)))
                           (<= (+ cx kx) x (+ cx kx ks)) (<= (+ ty ky) y (+ ty ky ks))) :close)
-                    ((and (surf-props-fn s) (> cw (* 5 (wm-titleh)))
+                    ((and buttons (surf-props-fn s) (> cw (* 5 (wm-titleh)))
                           (multiple-value-bind (qx qy qs) (wm-props-button-box cw)
                             (and (<= (+ cx qx) x (+ cx qx qs)) (<= (+ ty qy) y (+ ty qy qs))))) :props)
-                    ((and (surf-resize-fn s)
-                          (<= (- (+ cx cw) rz) x) (<= (- (+ cy ch) rz) y)) :resize)
+                    ((and (surf-resize-fn s) (%corner-at x y cx cy cw ch b rz)))
                     ((and (<= cx x (1- (+ cx cw))) (<= cy y (1- (+ cy ch)))) :content)
-                    ((< y cy) :title)
-                    (t :frame))))                       ; the border: a press there just raises
+                    ((and (<= cx x (1- (+ cx cw))) (<= ty y cy)) :title)
+                    (t :frame))))                       ; it moves the window, as the title does
             (when region (return (values s region cx cy cw ch)))))))))
 
 ;;; ---- the drag: opaque when the link keeps up, wireframe when it lags --------------------------
@@ -1033,7 +1099,7 @@
                     (clip-copy (list (first old) (second old) (first new) (second new)
                                      (third old) (fourth old))
                                (screen-box wm))))
-         (bare (and copy (box-intersect (box-union (list old new)) (screen-box wm)))))
+         (bare (and copy (box-intersect (cast-box (box-union (list old new))) (screen-box wm)))))
     (when bare
       (destructuring-bind (sx sy dx dy w h) copy
         (glass:with-fb-locked (fb)
@@ -1121,18 +1187,22 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
     (when (and say text)
       (list (cons "Speak selection" (lambda () (funcall say text)))))))
 
+(defparameter *wm-programs-menu* t
+  "Are the applications in a menu of their own on the root menu, Programs?  NIL: they are the root menu's first items.")
+
+(defun root-menu-items (wm)
+  (let ((apps (mapcar (lambda (a) (cons (first a) (list :app (first a)))) (wm-apps wm))))
+    (append (if (and apps *wm-programs-menu* (not (rack-p wm))) (list (list* "Programs" :submenu apps)) apps)
+            (mapcar (lambda (a) (cons (car a) (cdr a))) (wm-actions wm))
+            (clipboard-menu-items wm))))
+
 (defun wm-open-root-menu (wm x y mask)
   ;; The ORIGIN, as the window menu has: the opening press's own release, where it was pressed,
   ;; only arms the menu.  Without it a TAP -- a finger's press and lift in one place -- chose
   ;; whatever item the menu had opened under it; with it a tap opens the menu and a second tap
   ;; chooses, while a mouse's press-drag-release still chooses in one gesture.
   (setf (wm-menu wm)
-        (wm-place-menu (make-wm-menu :items (append
-                                             (mapcar (lambda (a) (cons (first a) (list :app (first a))))
-                                                     (wm-apps wm))
-                                             (mapcar (lambda (a) (cons (car a) (cdr a)))
-                                                     (wm-actions wm))
-                                             (clipboard-menu-items wm)))
+        (wm-place-menu (make-wm-menu :items (root-menu-items wm) :pin (not (rack-p wm)))
                        (screen-w wm) (screen-h wm) x y mask)
         (wm-menu-origin (wm-menu wm)) (cons x y))
   (wm-composite wm (menu-chain-box wm)))
@@ -1163,13 +1233,62 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
         (wm-menu-origin (wm-menu wm)) (cons px py))
   (wm-composite wm (menu-chain-box wm)))
 
+(defun submenu-x (wm menu edge px)
+  "Where MENU, about to open over the arrow of an item which ends at EDGE, goes: just past the arrow, right of the
+   pointer at PX -- or left of the pointer where the screen ends.  Under the pointer, letting go would choose from it."
+  (let ((w (wm-menu-width menu)) (x (max (- edge (%px 3)) (min (+ px (%px 3)) edge))))
+    (if (<= (+ x w) (screen-w wm)) x (max 0 (- (min px (- edge (%px 24))) w (%px 3))))))
+
 (defun open-submenu (wm parent idx action)
-  (let ((sub (make-wm-menu :title (car (nth idx (wm-menu-items parent))) :items (cdr action))))
+  "PARENT's item number IDX has a menu, ACTION: open it, its first item in line with the item."
+  (let ((sub (make-wm-menu :title (car (nth idx (wm-menu-items parent))) :items (cdr action) :pin (wm-menu-pin parent))))
     (setf (wm-menu-child parent)
           (wm-place-menu sub (screen-w wm) (screen-h wm)
-                         (+ (wm-menu-x parent) (glass:fb-width (wm-menu-fb parent)) -2)
-                         (+ (wm-menu-y parent) (menu-titleh) (* idx (menu-itemh)) -1)
+                         (submenu-x wm sub (+ (wm-menu-x parent) (glass:fb-width (wm-menu-fb parent))) (seat-px (cur-seat wm)))
+                         (+ (wm-menu-y parent) (* idx (menu-itemh)))
                          (wm-menu-last-mask parent)))))
+
+(defun wm-pin-menu (wm menu)
+  "The pushpin of MENU was pushed in: from now on it is a window, where it was, its items buttons.  Pulling the pin
+   out closes it.  Its window."
+  (let* ((*wm-scale* (wm-menu-scale menu)) (items (wm-menu-items menu)) (b (wm-border)) (ih (menu-itemh))
+         (mw (glass:fb-width (wm-menu-fb menu))) (w (- mw (* 2 b))) (h (+ (* (max 1 (length items)) ih) (%px 2)))
+         (fb (glass:make-framebuffer w h *wm-paper*))
+         (hover nil) (dirty nil) (was 0) (scale *wm-scale*) (look nil) (s nil))
+    (labels ((draw ()
+               (let ((*wm-scale* scale))
+                 (glass:fb-fill fb *wm-paper*)
+                 (wm-draw-items fb items hover 0 mw (- b)))
+               (setf dirty t look *wm-look*))
+             (ring (i) (unless (eql i hover) (setf hover i) (draw)))
+             (pointer (mask x y)
+               (let* ((i (and (< -1 x w) (<= 0 y) (let ((i (floor y ih))) (and (< i (length items)) i))))
+                      (action (and i (wm-item-action (nth i items))))
+                      (down (logtest mask 5)) (up (and (logtest was 5) (not down))))
+                 (setf was mask)
+                 (ring (and down i))
+                 (cond ((null i))
+                       ((and down (wm-submenu-p action))
+                        ;; its menu, by the item: what follows is the menu's until it goes
+                        (setf was 0 (wm-grab wm) nil)
+                        (ring nil)
+                        (let* ((*wm-scale* scale) (seat (cur-seat wm))
+                               (menu (make-wm-menu :title (car (nth i items)) :items (cdr action) :pin t)))
+                          (setf (wm-menu wm)
+                                (wm-place-menu menu (screen-w wm) (screen-h wm) (submenu-x wm menu (+ (sx s) w b) (seat-px seat))
+                                               (- (+ (sy s) (* i ih)) (menu-titleh)) mask)
+                                (wm-menu-origin (wm-menu wm)) (cons (seat-px seat) (seat-py seat))))
+                        (wm-composite wm (menu-chain-box wm)))
+                       (up (menu-run wm action))))))
+      (draw)
+      (setf s (%make-surf :fb fb :x (+ (wm-menu-x menu) b) :y (+ (wm-menu-y menu) b (wm-titleh))
+                          :title (wm-menu-title menu) :label (wm-menu-title menu) :pin t
+                          :on-pointer #'pointer :dirty-p (lambda () (unless (eq look *wm-look*) (draw)) (shiftf dirty nil))
+                          :z (incf (wm-zclock wm))))
+      (push s (wm-surfaces wm))                          ; and the keys stay where they were
+      (damage wm (cast-box (window-box s)))
+      (loop for (seat . box) in (others-boxes wm s) do (seat-damage seat (cast-box box)))
+      s)))
 
 (defun menu-run (wm action)
   (cond ((functionp action) (funcall action))
@@ -1187,7 +1306,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
          (chain (wm-menu-chain root))
          (menu (find-if (lambda (m) (not (eq :outside (wm-menu-index m x y)))) (reverse chain)))
          (hovering (or (find-if (lambda (m) (/= -1 (wm-menu-hover m))) (reverse chain)) root))
-         (run nil) (changed nil))
+         (run nil) (changed nil) (pin nil))
     (setf (wm-menu-last-mask root) mask)
     ;; the opening click's own release, where it was pressed: arm, and nothing else
     (when (and release (not (wm-menu-armed root)))
@@ -1210,9 +1329,13 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
                          (when (and (or held release) (not (wm-menu-child menu)))
                            (open-submenu wm menu idx action) (setf changed t)))
                         (release (setf (wm-menu wm) nil changed t run (or action :none)))))
-                (unless (eql (wm-menu-hover menu) -1)
-                  (setf (wm-menu-hover menu) -1) (rerender menu))))))
+                (cond ((and (eq idx :pin) release) (setf (wm-menu wm) nil changed t pin menu))
+                      ((eql (wm-menu-hover menu) -1))
+                      ;; on its way to the open child, or off the items: the ring stays by the child
+                      ((wm-menu-child menu))
+                      (t (setf (wm-menu-hover menu) -1) (rerender menu)))))))
     (when changed (wm-composite wm (box-union (list before (menu-chain-box wm)))))
+    (when pin (wm-pin-menu wm pin))
     (when (and run (not (eq run :none))) (menu-run wm run))))
 
 ;;; ---- the pointer -----------------------------------------------------------------------------
@@ -1221,6 +1344,16 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
   "A pointer event to S's app, in its own pixels (the screen's over its SCALE)."
   (when (surf-on-pointer s)
     (funcall (surf-on-pointer s) mask (floor (- x (sx s)) (surf-scale s)) (floor (- y (sy s)) (surf-scale s)))))
+
+(defparameter *wm-double-click* 2/5 "Two presses on a title bar within this many seconds: Full Size, or back.")
+
+(defun %double-click-p (wm s x y)
+  "Is this press on S's title bar the second of two in one place?  It is remembered as the first otherwise."
+  (let* ((seat (cur-seat wm)) (was (seat-last-click seat)) (now (get-internal-real-time)) (slop (%px 4)))
+    (if (and was (eq (first was) s) (<= (abs (- x (second was))) slop) (<= (abs (- y (third was))) slop)
+             (<= (- now (fourth was)) (* *wm-double-click* internal-time-units-per-second)))
+        (progn (setf (seat-last-click seat) nil) t)
+        (progn (setf (seat-last-click seat) (list s x y now)) nil))))
 
 (defun wm-pointer (wm mask x y &optional seat)
   "One pointer event of SEAT's (default: the current seat, i.e. the home seat), in its screen's
@@ -1253,6 +1386,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
          (ecase mode
            (:move
             (destructuring-bind (dx dy) rest
+              (unless (and (= (- x dx) (sx s)) (= (- y dy) (sy s))) (setf (seat-last-click (cur-seat wm)) nil))
               (multiple-value-bind (ncx ncy) (clamp-position wm s (- x dx) (- y dy))
                 (cond ((wm-drag-wire wm)
                        (if down (drag-wire-to wm s ncx ncy) (drag-wire-drop wm s ncx ncy)))
@@ -1260,7 +1394,12 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
                       (t (drag-move-opaque wm s ncx ncy))))))
            (:resize
             (destructuring-bind (x0 y0 cw0 ch0) rest
-              (wm-resize wm s (+ cw0 (- x x0)) (+ ch0 (- y y0))))))
+              (wm-resize wm s (+ cw0 (- x x0)) (+ ch0 (- y y0)))))
+           (:corner                                ; one of the other three: the far edges stay
+            (destructuring-bind (x0 y0 cw0 ch0 right bottom) rest
+              (wm-resize wm s (if right (- cw0 (- x x0)) (+ cw0 (- x x0)))
+                         (if bottom (min (- ch0 (- y y0)) (- bottom (wm-titleh) (wm-border))) (+ ch0 (- y y0)))
+                         :right right :bottom bottom))))
          (unless down (setf (wm-drag wm) nil))))
       ;; a content press holds the pointer until every button is up, wherever it goes
       ((wm-grab wm)
@@ -1271,7 +1410,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
        (multiple-value-bind (s region cx cy cw ch) (wm-hit wm x y)
          (declare (ignore cw))
          ;; in the rack a window is neither moved nor resized by hand: its corner is content
-         (when (and (rack-p wm) (eq region :resize)) (setq region :content))
+         (when (and (rack-p wm) (member region '(:resize :resize-ne :resize-nw :resize-sw))) (setq region :content))
          (cond
            ((null s)
             (when (logtest pressed 5)                ; a press on the workspace: the root menu
@@ -1279,22 +1418,29 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
               (wm-open-root-menu wm x y mask)))
            ((not (logtest pressed 7))                 ; no new press: motion goes to the app below
             (when (eq region :content) (%to-app s mask x y)))
-           ((member region '(:winmenu :close :props :resize :title :frame))
+           ((not (eq region :content))
             (when (logtest pressed 1)
               (case region
                 (:close (wm-ask-close wm s))
                 (t
-                 (%focus wm s :keyboard nil)
+                 (unless (surf-pin s) (%focus wm s :keyboard nil))
                  (wm-raise wm s)
                  (case region
-                   (:winmenu (wm-open-window-menu wm s cx cy mask x y))
+                   (:winmenu (if (surf-pin s) (wm-close wm s) (wm-open-window-menu wm s cx cy mask x y)))
                    (:props (funcall (surf-props-fn s)))
                    (:resize (setf (wm-drag wm) (list s :resize x y (surf-cw s) ch)))
-                   (:title (setf (wm-drag wm) (list s :move (- x (sx s)) (- y (sy s))))))))))
+                   ((:resize-ne :resize-nw :resize-sw)
+                    (setf (wm-drag wm) (list s :corner x y (surf-cw s) ch
+                                             (and (member region '(:resize-nw :resize-sw)) (+ cx (surf-cw s)))
+                                             (and (member region '(:resize-nw :resize-ne)) (+ cy ch)))))
+                   ((:title :frame)
+                    (if (%double-click-p wm s x y)
+                        (wm-fullsize wm s)
+                        (setf (wm-drag wm) (list s :move (- x (sx s)) (- y (sy s)))))))))))
            ((and (rack-p wm) (logtest pressed 1))      ; a unit: a tap, a drag or a long press
             (rack-begin-press wm s mask x y))
            (t                                         ; a press in a window's content
-            (%focus wm s :force (surf-text-p s))
+            (unless (surf-pin s) (%focus wm s :force (surf-text-p s)))
             (wm-raise wm s)
             (setf (wm-grab wm) s)
             (%to-app s mask x y))))))

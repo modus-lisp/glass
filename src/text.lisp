@@ -21,16 +21,24 @@
   "A scribe font from the TrueType/OpenType file at PATH."
   (scribe:open-font (read-file-bytes path)))
 
-;;; Default UI faces: Liberation Sans (metric-compatible with Helvetica) from
-;;; scribe's bundled fonts — loaded lazily, cached.
+;;; The UI faces: the Go fonts, from scribe's bundled ones -- drawn by Bigelow & Holmes, whose Lucida
+;;; OpenWindows wrote its windows in, and with instructions that fit them to the pixels (*TEXT-HINTING*).
+;;; Loaded lazily, cached.
 (defvar *font-regular* nil)
 (defvar *font-bold* nil)
+(defvar *font-other* nil
+  "The face a character the font in hand has none of is drawn from: Liberation Sans, with Hebrew, Vietnamese and more
+   of the symbols, unless a host puts its own here.  :NONE when there is none to be had.")
+
+(defvar *text-hinting* 40
+  "The largest size, in pixels, at which FB-TEXT's glyphs are fitted to the pixel grid by their font's own
+   instructions: stems and the tops of letters are then sharp lines, not two grey ones.  NIL: at none, T: at every.")
 
 (defun %scribe-font (name)
   (asdf:system-relative-pathname :scribe (format nil "fonts/~a" name)))
 
 (defun default-font (&optional bold)
-  "The default UI font (Liberation Sans), regular or BOLD.  Loaded once and cached -- except on
+  "The default UI font (Go), regular or BOLD.  Loaded once and cached -- except on
    a modus thread other than main, whose font could not be stored in the shared cache: it gets
    one of its own, uncached.  A host that draws text on another thread loads the faces on main
    first (SERVE-DESK does)."
@@ -41,8 +49,82 @@
                      (funcall setter f)
                      f)))))
     (if bold
-        (cache (lambda () *font-bold*) (lambda (f) (setf *font-bold* f)) "LiberationSans-Bold.ttf")
-        (cache (lambda () *font-regular*) (lambda (f) (setf *font-regular* f)) "LiberationSans-Regular.ttf"))))
+        (cache (lambda () *font-bold*) (lambda (f) (setf *font-bold* f)) "Go-Bold.ttf")
+        (cache (lambda () *font-regular*) (lambda (f) (setf *font-regular* f)) "Go-Regular.ttf"))))
+
+(defvar *glyph-cache-owned* nil
+  "True while *GLYPH-CACHE* is bound to a table the current thread made: a drawing thread binds
+   both (see WITH-OWN-GLYPH-CACHE) and then fills its own cache, on modus as anywhere.")
+
+(defun text-hinting ()
+  "*TEXT-HINTING*, for SCRIBE:*HINTING* around text drawn by other means than FB-TEXT (gesso's), or NIL where it must not
+   be: the hinter keeps what it works out, and on modus a thread that is not main may only where it has caches of its
+   own (WITH-OWN-GLYPH-CACHE)."
+  (and (or *glyph-cache-owned* #+modus (sb-thread:main-thread-p) #-modus t) *text-hinting*))
+
+(defun other-font ()
+  "*FONT-OTHER*, loaded at the first call, or NIL.  On a modus thread other than main it is the one main loaded or
+   none: a face is too much to read for one character."
+  (when (and (null *font-other*) #+modus (sb-thread:main-thread-p))
+    (setf *font-other* (or (ignore-errors (load-font (%scribe-font "LiberationSans-Regular.ttf"))) :none)))
+  (if (eq *font-other* :none) nil *font-other*))
+
+;;; BITMAP FONTS.  A face drawn by hand for one size of pixel -- Sun's OPEN LOOK glyphs (openlook.lisp) -- where an
+;;; outline would come out soft.  One is a font like scribe's to everything here: FB-TEXT and TEXT-WIDTH take either,
+;;; and both fill the same glyph cache.
+(defstruct (bitmap-font (:constructor make-bitmap-font (faces)))
+  faces)       ; ((PIXELS ASCENT DESCENT GLYPHS) ...), GLYPHS a plist by character code (openlook.lisp says of what)
+
+(defun %bitmap-face (font size)
+  "(values FACE N): the face of FONT which, each of its pixels N wide, comes nearest to SIZE."
+  (let ((best nil) (bn 1) (berr nil))
+    (dolist (f (bitmap-font-faces font) (values best bn))
+      (let* ((n (max 1 (round size (first f)))) (err (abs (- size (* n (first f))))))
+        ;; as near and larger pixels, or no nearer: the face in hand
+        (when (or (null best) (< err berr) (and (= err berr) (< n bn)))
+          (setf best f bn n berr err))))))
+
+(defun %bitmap-glyph (font code size)
+  "CODE of FONT, a BITMAP-FONT, as %GLYPH-ENTRY-IN's entry; the default font's, of a character it has none of."
+  (multiple-value-bind (face n) (%bitmap-face font size)
+    (let ((str (getf (fourth face) code)))
+      (if (null str)
+          (let ((f (default-font)))
+            (%glyph-entry f (scribe:font-glyph-index f code) size 0))
+          (let ((fields '()) (start 0))
+            (loop for end = (position #\Space str :start start)
+                  do (push (subseq str start end) fields)
+                     (if end (setf start (1+ end)) (return)))
+            (setf fields (nreverse fields))
+            (destructuring-bind (adv w h left bottom) (mapcar #'parse-integer (subseq fields 0 5))
+              (let ((cov (make-array (* 2 n n w h) :element-type '(unsigned-byte 8) :initial-element 0)) (gw (* n w)))
+                (loop for row in (nthcdr 5 fields) for gy from 0 below h
+                      for bits = (parse-integer row :radix 16) for top = (1- (* 4 (length row)))
+                      do (dotimes (gx w)
+                           (when (logbitp (- top gx) bits)
+                             (dotimes (j n)
+                               (dotimes (i n)
+                                 ;; full coverage, 4096, in two octets
+                                 (setf (aref cov (* 2 (+ (* (+ (* gy n) j) gw) (* gx n) i))) 16))))))
+                (list nil gw (* n h) (* n left) (- (* n (+ h bottom))) (* n adv) (and (plusp (* w h)) cov) (* 256 n adv)))))))))
+
+(defun %other-gid (code)
+  "CODE's glyph in OTHER-FONT as %GLYPH-ENTRY-IN takes it, a number below zero; 0, no glyph, when it has none."
+  (let* ((f (other-font)) (g (or (and f (scribe:font-glyph-index f code)) 0)))
+    (if (plusp g) (- g) 0)))
+
+(declaim (inline %font-gid))
+(defun %font-gid (font ch)
+  (if (bitmap-font-p font)
+      (char-code ch)
+      (let ((g (scribe:font-glyph-index font (char-code ch))))
+        (if (eql g 0) (%other-gid (char-code ch)) g))))
+
+(defun text-ascent (font size)
+  "How far FONT's baseline is below the top of a line FB-TEXT draws at SIZE, in pixels."
+  (if (bitmap-font-p font)
+      (multiple-value-bind (face n) (%bitmap-face font size) (* n (second face)))
+      (round (* (scribe:font-ascent font) size) (scribe:font-units-per-em font))))
 
 (defun text-width (string &key (size 13) (font (default-font)))
   "The advance width of STRING at SIZE px in FONT (for centring/layout).  Through the glyph
@@ -51,7 +133,7 @@
    as FB-TEXT advances its pen, so no float is allocated per character."
   (let ((tbl (%glyph-table font size)) (w 0))
     (loop for ch across string do
-      (incf w (or (nth 7 (%glyph-entry-in tbl font (scribe:font-glyph-index font (char-code ch)) size 0))
+      (incf w (or (nth 7 (%glyph-entry-in tbl font (%font-gid font ch) size 0))
                   (* 256 size))))
     (ceiling w 256)))
 
@@ -71,10 +153,6 @@
 ;;; from where the exact offset would put it.  On modus, whose threads share no memory, only the
 ;;; main thread fills it (a worker storing into the shared table is refused); other threads
 ;;; rasterise as before.
-(defvar *glyph-cache-owned* nil
-  "True while *GLYPH-CACHE* is bound to a table the current thread made: a drawing thread binds
-   both (see WITH-OWN-GLYPH-CACHE) and then fills its own cache, on modus as anywhere.")
-
 (defvar *glyph-cache* (make-hash-table :test 'eq #+sbcl :synchronized #+sbcl t)
   "FONT -> ((size . table) ...), each TABLE eql-keyed by (+ (* gid 4) quarter) -> entry.  Keyed
    without consing: the old (list font gid size q) EQUAL key was 64 bytes of garbage a glyph,
@@ -105,11 +183,17 @@
    rasterizer's double floats (nor a word per pixel): the cache is live heap, a copying collector
    copies all of it at every collection, and on modus the doubles made a prerendered desk's cache
    16 MB -- 60 ms more of every GC pause on a Pi Zero.  The first slot, once the double-float
-   coverage, is kept NIL for the shape."
+   coverage, is kept NIL for the shape.  A GID below zero is that glyph of OTHER-FONT."
   (let ((key (+ (* gid 4) quarter)))
     (or (gethash key tbl)
+        (when (bitmap-font-p font)          ; the same at every quarter: its pixels are the screen's
+          (let ((r (%bitmap-glyph font gid size)))
+            (when (or *glyph-cache-owned* #+modus (sb-thread:main-thread-p) #-modus t)
+              (setf (gethash key tbl) r))
+            r))
         (multiple-value-bind (cov w h left top adv)
-            (scribe:rasterize-glyph font gid size :subpixel (* quarter 0.25d0))
+            (let ((scribe:*hinting* (text-hinting)))
+              (scribe:rasterize-glyph (if (minusp gid) (other-font) font) (abs gid) size :subpixel (* quarter 0.25d0)))
           (let ((r (list nil w h left top adv
                          (and cov
                               (let ((v (make-array (* 2 (length cov)) :element-type '(unsigned-byte 8))))
@@ -192,8 +276,7 @@
    coverage is already an alpha and already blended per pixel, so this multiplies the
    number that was there rather than adding a compositing path.  1.0 is what every
    caller had before and is bit-identical to it."
-  (let* ((upem (scribe:font-units-per-em font))
-         (baseline (+ y (round (* (scribe:font-ascent font) size) upem)))
+  (let* ((baseline (+ y (text-ascent font size)))
          (fr (aref *srgb->lin12* (ldb (byte 8 16) color)))
          (fg (aref *srgb->lin12* (ldb (byte 8 8) color)))
          (fbb (aref *srgb->lin12* (ldb (byte 8 0) color)))
@@ -217,7 +300,7 @@
          (pen (* x 256))
          (tbl (%glyph-table font size)))
     (loop for ch across string do
-      (let* ((gid (scribe:font-glyph-index font (char-code ch)))
+      (let* ((gid (%font-gid font ch))
              (quarter (ash (+ (logand pen 255) 32) -6))
              (pen-x (+ (ash pen -8) (if (= quarter 4) 1 0))))
         (destructuring-bind (cov w h left top adv icov adv256)

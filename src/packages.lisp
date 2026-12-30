@@ -20,7 +20,11 @@
    #:rgb #:+black+ #:+white+ #:+red+ #:+green+ #:+blue+
    #:+pixel-colour-space+
    ;; text (the :glass/text system; scribe-backed)
-   #:fb-text #:text-width #:load-font #:default-font #:with-own-glyph-cache
+   #:fb-text #:text-width #:load-font #:default-font #:other-font #:*text-hinting* #:text-hinting #:with-own-glyph-cache #:text-ascent
+   #:bitmap-font #:make-bitmap-font #:bitmap-font-p #:olgl
+   ;; the look (look.lisp): what colours are for, and OPEN LOOK's parts
+   #:look #:look-series #:button-width #:use-look #:*look* #:*looks* #:relief-p #:fb-relief #:fb-plate #:fb-pane #:fb-groove #:fb-round #:fb-capsule #:fb-tri
+   #:fb-button #:fb-choice #:fb-check #:fb-field #:fb-scrollbar #:+scrollbar-width+ #:fb-slider
    ;; server: (serve fb port &key on-key on-pointer on-resize name once wake)
    ;; naming things people say out loud (wordlist.lisp)
    #:word-name #:*wordlist*

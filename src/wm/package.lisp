@@ -8,7 +8,7 @@
 ;;;; hands and arrangement per person watching (wm.lisp; WM-SEAT-PORT in serve.lisp).
 ;;;;
 ;;;; The pieces, in load order:
-;;;;   chrome.lisp  density, the OPEN LOOK title bar, blits, the menus' look
+;;;;   chrome.lisp  density, the OPEN LOOK frame and title bar, blits, the menus' look
 ;;;;   wm.lisp      the window manager: windows, z-order, focus, compositing (damage, the move
 ;;;;                and scroll CopyRects, the wireframe), the pointer, menus, the tick
 ;;;;   capture.lisp the choice of what to take a picture or a film of: the screen, a window, a part
@@ -32,5 +32,5 @@
    #:seat #:seat-id #:seat-key #:seat-home-p #:seat-fb #:seat-focus #:seat-menu #:seat-drag
    #:seat-px #:seat-py #:seat-last-mask #:seat-clipboard #:seat-viewers #:seat-view-count
    ;; tunables
-   #:*wm-scale* #:*wm-bg* #:*drag-adaptive* #:*wireframe-queue-kb* #:*wireframe-lag-ms*
+   #:*wm-scale* #:*wm-bg* #:*wm-backdrop* #:*wm-title-buttons* #:wm-set-look #:wm-register-look #:*wm-look* #:*wm-looks* #:*wm-programs-menu* #:*wm-double-click* #:*drag-adaptive* #:*wireframe-queue-kb* #:*wireframe-lag-ms*
    #:*wm-scroll-copyrect* #:*wm-log*))

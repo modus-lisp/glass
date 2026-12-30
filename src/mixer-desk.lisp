@@ -33,8 +33,8 @@ the session with a second, unserved mixer -- everything that plays into it then 
 (defun %mx-meter (fb x y w level)
   "A meter W wide at X,Y: LEVEL (0-1, as the mixer measures RMS) on a scale that shows quiet sound."
   (let ((fill (round (* w (min 1d0 (sqrt (* 4d0 (or level 0d0))))))))
-    (glass:fb-rect fb x y w 8 +va-paper+)
-    (when (plusp fill) (glass:fb-rect fb x y fill 8 (if (> (or level 0) 0.85d0) #xd05050 +va-accent+)))))
+    (glass:fb-rect fb x y w 8 (glass:look :edge))
+    (when (plusp fill) (glass:fb-rect fb x y fill 8 (if (> (or level 0) 0.85d0) (glass:look :bad) +va-accent+)))))
 
 (defun mixer-app (fb &optional mixer)
   "The Mixer, for the desk: FB its window's framebuffer, MIXER the bus to show (else the session's).  A
@@ -83,21 +83,18 @@ the session with a second, unserved mixer -- everything that plays into it then 
                          (let* ((hears (glass:mix-hears-p (mix) s))
                                 (gain (glass:mix-source-gain (mix) s))
                                 (bx 12) (by y))
-                           ;; the box: heard (filled) or muted (empty)
-                           (glass:fb-rect fb bx by 22 22 +va-button+)
-                           (when hears (glass:fb-rect fb (+ bx 5) (+ by 5) 12 12 +va-accent+))
+                           ;; the box: heard (checked) or muted
+                           (glass:fb-check fb (+ bx 2) (+ by 4) hears :size 15)
                            (push (list :mute s bx by 22 22) hits)
                            (text 44 (+ by 2) (%va-clip (glass:src-name s) (- w 220) 14)
                                  :color (if hears +va-ink+ +va-dim+))
                            (%mx-meter fb 44 (+ by 24) (- w 200) (if hears (glass:src-level s) 0d0))
                            ;; the gain: - value +
                            (let ((gx (- w 148)))
-                             (glass:fb-rect fb gx by 34 30 +va-button+)
-                             (text (+ gx 12) (+ by 5) "-" :size 16 :bold t)
+                             (glass:fb-button fb gx (+ by 3) 34 24 "-")
                              (push (list :down s gx by 34 30) hits)
                              (text (+ gx 44) (+ by 7) (format nil "~D%" (round (* 100 gain))) :size 13)
-                             (glass:fb-rect fb (+ gx 100) by 34 30 +va-button+)
-                             (text (+ gx 111) (+ by 5) "+" :size 16 :bold t)
+                             (glass:fb-button fb (+ gx 100) (+ by 3) 34 24 "+")
                              (push (list :up s (+ gx 100) by 34 30) hits))
                            (incf y 44)))))
                  ;; who is listening

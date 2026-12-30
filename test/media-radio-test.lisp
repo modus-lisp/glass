@@ -149,8 +149,8 @@
     (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn)
         (glass.desk:media-app fb)
       (declare (ignore on-key copy-p))
-      (check (format nil "~dx~d: no RESIZE-FN, TEXT-P or SELECTION-FN, as before" w h)
-             (and (null resize-fn) (null text-p) (null selection-fn)))
+      (check (format nil "~dx~d: a RESIZE-FN; no TEXT-P or SELECTION-FN" w h)
+             (and resize-fn (null text-p) (null selection-fn)))
       ;; the panel is the one this window made: the newest
       (when *panels* (setf (gethash (first *panels*) *panel-window-h*) h))
       (values fb on-pointer dirty-p close-fn))))
@@ -326,9 +326,9 @@
          (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn) (glass.desk:media-app fb)
            (declare (ignore on-key copy-p))
            (funcall dirty-p)
-           ;; the top row is the panel's background, not the file pane's near-black
+           ;; the top row is the line above the panel's head, not the file pane's ground
            (check "without warp, the Stations panel is the whole window"
-                  (/= #x10141a (logand #xffffff (aref (glass:fb-pixels fb) (+ (* 5 400) 200)))))
+                  (= (glass:look (if (glass:relief-p) :lo :line)) (logand #xffffff (aref (glass:fb-pixels fb) 200))))
            (check "and a station row is still a tap target"
                   (functionp on-pointer))
            (funcall close-fn)))

@@ -333,7 +333,7 @@
           do (cond ((null text) (glass:fb-rect fb (%cap-px 12) (+ y (floor sh 2)) (- w (%cap-px 24)) (max 1 (%cap-px 1)) +cap-sep+))
                    ((null key) (%cap-text fb (%cap-px 14) (+ y (floor rh 2)) text :size 11 :color +cap-dim+ :bold t))
                    (t (when (eql i hot)
-                        (%paint fb (%cap-px 5) y (list :rr 0 0 (- (/ (* 4 w) *wm-scale*) 40) 96 20) #x3d7a8a))
+                        (%paint fb (%cap-px 5) y (list :rr 0 0 (- (/ (* 4 w) *wm-scale*) 40) 96 20) (glass:rgb 64 159 190)))
                       (when (%cap-row-on-p key value)
                         (%paint-all fb (%cap-px 13) (+ y (%cap-px 7)) '((:seg 0 20 12 32 7) (:seg 12 32 34 4 7)) +cap-ink+))
                       (%cap-text fb (%cap-px 30) (+ y (floor rh 2)) text)))

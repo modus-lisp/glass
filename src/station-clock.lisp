@@ -298,11 +298,15 @@
         (2 (values (- s) (- c)))
         (t (values (- c) s))))))
 
-(defparameter *station-clock-bg* #x10141a)
+(defvar *station-clock-bg* #x282828
+  "The colour around the dial, or a function of no arguments giving it: a desk's, whose looks change.  The dial itself
+   is a railway's, black on white with a red second hand, wherever it hangs.")
+
+(defun %sc-bg () (if (integerp *station-clock-bg*) *station-clock-bg* (funcall *station-clock-bg*)))
 
 (defun %sc-draw-face (face)
   "The dial into FACE: a ring, the white face, sixty marks.  Its radius, 1/16 pixels."
-  (glass:fb-fill face *station-clock-bg*)
+  (glass:fb-fill face (%sc-bg))
   (let* ((w (glass:fb-width face)) (h (glass:fb-height face))
          (cx (* w 8)) (cy (* h 8))
          (rr (floor (* (min w h) +sc-sub+ 47) 100))       ; the ring's radius: 94% of the half-size
@@ -311,7 +315,7 @@
     ;; (a Nokia 105's ARM926, a Psion's ARM710T) each soft-float multiply and round of a literal
     ;; cost a tenth of a second, and the marks' 240 of them most of the clock's start-up
     (flet ((of (k) (round (* rr k) 1000)))
-      (%sc-disc face cx cy rr #x3a3f47)
+      (%sc-disc face cx cy rr #x505050)
       (%sc-disc face cx cy (floor (* rr 95) 100) #xfafafa)
       (let ((h0 (of 690)) (h1 (of 910)) (hw (of 75)) (m0 (of 850)) (m1 (of 910)) (mw (of 26)))
         (dotimes (i 60)
@@ -391,13 +395,13 @@
    AN :I420 OUT (a Y'CbCr desk): the clock draws into an X8R8G8B8 framebuffer of its own, its
    anti-aliasing and all, and converts into OUT only the boxes a frame changed."
   (let* ((yuv (eq (glass:fb-format out) :i420))
-         (fb (if yuv (glass:make-framebuffer (glass:fb-width out) (glass:fb-height out) *station-clock-bg* :xrgb) out))
-         (face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg* :xrgb)))
+         (fb (if yuv (glass:make-framebuffer (glass:fb-width out) (glass:fb-height out) (%sc-bg) :xrgb) out))
+         (face (unless lean (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) (%sc-bg) :xrgb)))
          (scratch (make-sc-scratch))
          (now (%sc-wall-clock))
          (rr 0) (geo nil)
          (shown-sweep -1) (shown-m -1) (shown-h -1)
-         (base (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) *station-clock-bg* :xrgb))
+         (base (glass:make-framebuffer (glass:fb-width fb) (glass:fb-height fb) (%sc-bg) :xrgb))
          (base-m -1) (base-h -1) (base-boxes '())  ; the hour and minute hands BASE holds, and where
          (shown-boxes :full)                 ; where the second hand is in FB, or :FULL: all to draw
          (decoded-ut nil) (ds 0) (dm 0) (dh 0))
@@ -468,8 +472,8 @@
               nil
               ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
               (lambda (w h)
-                (glass:fb-resize out w h *station-clock-bg*)
-                (when yuv (glass:fb-resize fb w h *station-clock-bg*))
-                (when face (glass:fb-resize face w h *station-clock-bg*))
-                (glass:fb-resize base w h *station-clock-bg*)
+                (glass:fb-resize out w h (%sc-bg))
+                (when yuv (glass:fb-resize fb w h (%sc-bg)))
+                (when face (glass:fb-resize face w h (%sc-bg)))
+                (glass:fb-resize base w h (%sc-bg))
                 (layout))))))

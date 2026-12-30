@@ -27,6 +27,10 @@
 (defun same-as-full-p ()
   (let ((before (pixels))) (glass.wm::wm-composite *wm* nil) (equalp before (pixels))))
 (defvar *exact* t "NIL on a Y'CbCr screen: a tint's edge shares a colour block with what is beside it.")
+(defun workspace-at (x y)
+  "What the empty desk has at (X,Y) of *WM*'s screen: the sky, or its one colour."
+  (let* ((fb (glass.wm:wm-fb *wm*)) (sky (glass.wm::backdrop (glass:fb-width fb) (glass:fb-height fb) (glass:fb-format fb))))
+    (if sky (glass:fb-get sky x y) glass.wm:*wm-bg*)))
 (defun step-ok (name) (glass.wm:wm-tick *wm*) (when *exact* (check (format nil "~a: as a full repaint" name) (same-as-full-p))))
 
 (defun ptr (mask x y) (glass.wm:wm-pointer *wm* mask x y) (step-ok (list :pointer mask x y)))
@@ -175,7 +179,7 @@
           (step-ok "a notice")
           (let ((under (glass:make-framebuffer 1024 700)) (at (funcall n :box)))
             (glass.wm:wm-picture-under *wm* under at)
-            (check "what is under it" (and (glass.wm::wm-overlays *wm*) (= glass.wm:*wm-bg* (glass:fb-get under (+ 20 (first at)) (+ 10 (second at)))) (zerop (glass:fb-get under 3 3)))
+            (check "what is under it" (and (glass.wm::wm-overlays *wm*) (= (workspace-at (+ 20 (first at)) (+ 10 (second at))) (glass:fb-get under (+ 20 (first at)) (+ 10 (second at)))) (zerop (glass:fb-get under 3 3)))
                    (glass:fb-get under (+ 20 (first at)) (+ 10 (second at)))))
           (funcall n "10:00") (step-ok "another text") (pic "12-notice")
           (destructuring-bind (x y w h) (funcall n :box)

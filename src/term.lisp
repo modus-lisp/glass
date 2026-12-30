@@ -42,24 +42,29 @@
 ;;; ANSI/256 colours, or a truecolor RGB with bit 24 set as the tag.  Tokens are
 ;;; resolved to a real 24-bit RGB (0xRRGGBB) at write time (see put-char), so the
 ;;; cell grid stores full 16.7M-colour fg/bg — no more nearest-cube quantisation.
-(defconstant +def-fg+ 7)                                ; default fg: ANSI index 7
-(defconstant +def-bg+ 0)                                ; default bg: ANSI index 0
-(declaim (inline rgb-token resolve-fg resolve-bg))
+;;; What nobody chose is the desk's, dark or light: ink on a page.  A cell keeps THAT it is, not what colour
+;;; that was -- a 25th bit, looked up by SHOWN when the cell is drawn -- so a change of look reaches old text.
+(defconstant +def-fg+ 256)                              ; default fg: the desk's ink
+(defconstant +def-bg+ 257)                              ; default bg: its page
+(declaim (inline rgb-token resolve-fg resolve-bg shown))
+(defun shown (c)
+  "The RGB a cell's colour is drawn in."
+  (cond ((not (logbitp 24 c)) c) ((logbitp 0 c) (glass:look :well)) (t (glass:look :ink))))
 (defun rgb-token (rgb) (logior #x1000000 (logand rgb #xffffff)))   ; truecolor SGR -> token
 (defun resolve-fg (token bold)
   "Token -> RGB.  Palette indices get bold-brightening (0-7 -> 8-15); RGB is verbatim."
-  (if (logbitp 24 token)
-      (logand token #xffffff)
-      (pal (if (and bold (< token 8)) (+ token 8) token))))
+  (cond ((logbitp 24 token) (logand token #xffffff))
+        ((> token 255) (logior #x1000000 (logand token 1)))
+        (t (pal (if (and bold (< token 8)) (+ token 8) token)))))
 (defun resolve-bg (token)
-  (if (logbitp 24 token) (logand token #xffffff) (pal token)))
+  (resolve-fg token nil))
 
 ;;; ---- cell storage: two parallel specialised arrays -------------------------
 ;;; A cell is split across two arrays indexed alike (row-major x + y*cols):
 ;;;   chars  : (unsigned-byte 32)  char(21) | bold@21 | wide@22 | spacer@23
-;;;   colors : (unsigned-byte 64)  fg(24)<<24 | bg(24)      (each a 24-bit 0xRRGGBB)
+;;;   colors : (unsigned-byte 64)  fg(25)<<25 | bg(25)      (each a 24-bit 0xRRGGBB, or the desk's: SHOWN)
 ;;; Two typed arrays (~4+8 = 12 bytes/cell) buy true 24-bit fg AND bg per cell,
-;;; which won't co-fit one 62-bit fixnum (21+24+24+flags = 72 bits).
+;;; which won't co-fit one 62-bit fixnum (21+25+25+flags = 74 bits).
 (declaim (inline mkchar ch-code ch-bold-p ch-wide-p ch-spacer-p mkcolor color-fg color-bg))
 (defun mkchar (ch bold &key wide spacer)
   (logior (logand ch #x1fffff) (ash (if bold 1 0) 21) (ash (if wide 1 0) 22) (ash (if spacer 1 0) 23)))
@@ -67,11 +72,11 @@
 (defun ch-bold-p (c) (logbitp 21 c))
 (defun ch-wide-p (c) (logbitp 22 c))            ; glyph spans this + the next cell
 (defun ch-spacer-p (c) (logbitp 23 c))          ; right half of a wide char (draw nothing)
-(defun mkcolor (fg bg) (logior (ash (logand fg #xffffff) 24) (logand bg #xffffff)))
-(defun color-fg (c) (ldb (byte 24 24) c))
-(defun color-bg (c) (ldb (byte 24 0) c))
+(defun mkcolor (fg bg) (logior (ash (logand fg #x1ffffff) 25) (logand bg #x1ffffff)))
+(defun color-fg (c) (ldb (byte 25 25) c))
+(defun color-bg (c) (ldb (byte 25 0) c))
 (defparameter *blank-char* (mkchar (char-code #\Space) nil))
-(defparameter *blank-color* (mkcolor (pal +def-fg+) (pal +def-bg+)))
+(defparameter *blank-color* (mkcolor (resolve-fg +def-fg+ nil) (resolve-bg +def-bg+)))
 
 ;;; ---- character width (wcwidth-lite: 0 combining, 2 CJK/emoji, else 1) -------
 
@@ -540,7 +545,7 @@
   (let* ((data (terminal-dcs tm)) (q (and data (position #\q data))))
     (setf (terminal-dcs tm) nil)
     (when q
-      (let ((img (sixel-decode data (1+ q))))
+      (let ((img (sixel-decode data (1+ q) (glass:look :well))))
         (when img
           (push (list* (* (terminal-cx tm) (terminal-cell-w tm))
                        (* (terminal-cy tm) (terminal-cell-h tm)) img)
@@ -654,6 +659,10 @@
    at small ppem — terminals are exactly its sweet spot).  NIL = geometric outlines
    with analytic AA (softer).")
 
+(defvar *spare-font* nil
+  "A monospace face as wide as the terminal's, asked for a character that one has none of before scribe's fallback
+   faces are: for an image without those.")
+
 (defun %font-covers-p (font code)
   "FONT has a real glyph for CODE.  scribe's FONT-COVERS-P says the same but lives beside its
    fallback-font matching, which an image without the bundled fallback faces need not carry."
@@ -734,6 +743,9 @@
       ((%font-covers-p primary code)
        (%mono-entry (multiple-value-list
                      (scribe:rasterize-glyph primary (scribe:font-glyph-index primary code) ppem))))
+      ((%font-covers-p *spare-font* code)
+       (%mono-entry (multiple-value-list
+                     (scribe:rasterize-glyph *spare-font* (scribe:font-glyph-index *spare-font* code) ppem))))
       ((and nerd (%font-covers-p nerd code))     ; Nerd Font symbols: powerline, dev icons, etc.
        (nerd-glyph nerd code ppem (terminal-cell-w tm) (terminal-cell-h tm)))
       ((and ef (let ((g (scribe:font-glyph-index ef code))) (and g (plusp g) (scribe:color-glyph-p ef g))))
@@ -778,8 +790,8 @@
          (px0 (* x cw)) (py0 (* y ch))
          (cursor (and (terminal-cursor-vis tm) (zerop (terminal-view tm))
                       (= x (terminal-cx tm)) (= y (terminal-cy tm))))
-         (fg (if cursor (color-bg col) (color-fg col)))
-         (bg (if cursor (color-fg col) (color-bg col))))   ; cursor = inverse block
+         (fg (shown (if cursor (color-bg col) (color-fg col))))
+         (bg (shown (if cursor (color-fg col) (color-bg col)))))   ; cursor = inverse block
     (glass:fb-rect fb px0 py0 (* cw span) ch bg)
     (let ((code (ch-code c)))
       (when (> code 32)
@@ -1189,8 +1201,8 @@
                                                               (format nil "HOME=~a" (or (sb-ext:posix-getenv "HOME") "/root")))))))
              (pty (or pty (sb-ext:process-pty proc)))
              (fb (if fb
-                     (progn (glass:fb-resize fb (* cols cell-w) (* rows cell-h) glass:+black+) fb)
-                     (glass:make-framebuffer (* cols cell-w) (* rows cell-h) glass:+black+))))
+                     (progn (glass:fb-resize fb (* cols cell-w) (* rows cell-h) (glass:look :well)) fb)
+                     (glass:make-framebuffer (* cols cell-w) (* rows cell-h) (glass:look :well)))))
         (multiple-value-bind (gch gco) (make-grid cols rows)
           (let ((tm (%make-terminal :cols cols :rows rows :chars gch :colors gco
                                     :bot (1- rows) :pty pty :proc proc :font font :nerd-font nerd :ppem ppem
@@ -1355,16 +1367,10 @@
   (let* ((fb (tabterm-fb tt)) (th (tabterm-tab-h tt)) (n (length (tabterm-terminals tt)))
          (tabw (tabterm-tabw tt)))
     (glass:with-fb-locked (fb)
-      (glass:fb-rect fb 0 0 (glass:fb-width fb) th (glass:rgb 38 38 44))
-      (dotimes (i n)                                         ; the tabs
-        (let* ((x (* i tabw)) (active (= i (tabterm-active tt))))
-          (glass:fb-rect fb (1+ x) 2 (- tabw 2) (- th 3) (if active (glass:rgb 20 20 24) (glass:rgb 58 58 66)))
-          (when active (glass:fb-rect fb (1+ x) (- th 2) (- tabw 2) 2 (glass:rgb 114 159 207)))
-          (glass:fb-text fb (+ x 10) 4 (format nil "sh ~d" (1+ i)) :size 12
-                         :color (if active glass:+white+ (glass:rgb 185 185 195)))))
-      (let ((x (* n tabw)))                                  ; the "+" new-tab button
-        (glass:fb-rect fb (1+ x) 2 (- tabw 2) (- th 3) (glass:rgb 48 48 56))
-        (glass:fb-text fb (+ x (floor tabw 2) -4) 3 "+" :size 15 :color (glass:rgb 150 220 150)))
+      (glass:fb-rect fb 0 0 (glass:fb-width fb) th (glass:look :paper))
+      (dotimes (i n)                                         ; the tabs, and the "+" that opens another
+        (glass:fb-choice fb (1+ (* i tabw)) 1 (- tabw 1) (- th 2) (format nil "sh ~d" (1+ i)) (= i (tabterm-active tt))))
+      (glass:fb-choice fb (1+ (* n tabw)) 1 (- tabw 1) (- th 2) "+" nil)
       (blit-image (terminal-fb (tabterm-active-term tt)) 0 th fb))))   ; active shell
 
 (defun tabterm-tick (tt)
@@ -1403,7 +1409,7 @@
          (cw (terminal-cell-w term)) (ch (terminal-cell-h term)) (tab-h 22)
          (tt (make-tabterm :terminals (list term) :cols cols :rows rows :ppem ppem
                            :cell-w cw :cell-h ch :tab-h tab-h
-                           :fb (glass:make-framebuffer (* cols cw) (+ tab-h (* rows ch)) glass:+black+))))
+                           :fb (glass:make-framebuffer (* cols cw) (+ tab-h (* rows ch)) (glass:look :paper)))))
     (start-pump term)
     (sb-thread:make-thread (lambda () (loop while (tabterm-alive tt)
                                             do (ignore-errors (tabterm-tick tt)) (sleep 1/30)))

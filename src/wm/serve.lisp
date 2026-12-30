@@ -258,7 +258,7 @@
    set before the first window opens."
   ;; The faces, loaded HERE: the compositor draws text, and a font it loaded itself could not go
   ;; in the shared cache on modus.
-  (glass:default-font) (glass:default-font t) (glass-term:term-fonts)
+  (glass:default-font) (glass:default-font t) (glass:other-font) (glass-term:term-fonts)
   (let* ((sound (and (or audio-port audio-path)
                      (if (fboundp 'audio-out-open)
                          t
@@ -488,6 +488,7 @@
     (dolist (a apps)
       (destructuring-bind (label make-fn &key (width 400) (height 300)) a
         (wm-register-app wm label make-fn :width width :height height)))
+    (wm-register-look wm)
     (dolist (label open) (%app-guard "open" (wm-open wm label)))
     (wm-redraw wm)
     (loop

@@ -452,8 +452,7 @@
 
 (defun %pic-control (pn x y w h icon label action)
   (let ((fb (panel-fb pn)))
-    (glass:fb-rect fb x y w h +ra-control+)
-    (glass:fb-rect fb x y 1 h +ra-bg+)
+    (glass:fb-plate fb (+ x 2) (+ y 3) (- w 4) (- h 6))
     (%ra-icon fb icon (+ x (floor w 2)) (+ y (floor h 2)) +ra-fg+)
     (%pic-target pn x y w h action label)))
 
@@ -512,7 +511,7 @@
              (pname (if (<= (length parent) (length (pathname-directory (folder-root-of pn))))
                         (folder-label pn) (car (last parent)))))
         (glass:fb-rect fb 0 y w *ra-row-h* +ra-row+)
-        (glass:fb-rect fb 0 (+ y *ra-row-h* -1) w 1 +ra-bg+)
+        (glass:fb-rect fb 0 (+ y *ra-row-h* -1) w 1 (glass:look :row))
         (%pic-up-icon fb 20 (+ y (floor *ra-row-h* 2)) +ra-fg+)
         (%ra-text fb 40 (%ra-baseline y *ra-row-h* 12) (%ra-fit (format nil "Up to ~a" pname) (- w 50) 12)
                   :size 12)
@@ -554,10 +553,9 @@
                     (gw (if icon (+ tw 22) tw))
                     (gx (+ x (floor (- bw gw) 2)))
                     (cy (+ y (floor *pic-bar-h* 2)))
-                    (fg (if on +ra-fg+ #x4a525c)))
-               (glass:fb-rect fb x y bw *pic-bar-h* +ra-control+)
-               (glass:fb-rect fb x y 1 *pic-bar-h* +ra-bg+)
-               (glass:fb-rect fb x y bw 1 +ra-bg+)
+                    (fg (if on +ra-fg+ (glass:look :dim))))
+               (glass:fb-rect fb x y bw *pic-bar-h* +ra-bg+)
+               (glass:fb-plate fb (+ x 2) (+ y 3) (- bw 4) (- *pic-bar-h* 6))
                (case icon
                  (:left (%ra-icon fb :left (+ gx 6) cy fg)
                   (%ra-text fb (+ gx 22) (%ra-baseline y *pic-bar-h* 13) label :size 13 :color fg))

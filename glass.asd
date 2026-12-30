@@ -115,7 +115,7 @@ a real, anti-aliased, gamma-correct text primitive with no McCLIM dependency.
 Kept separate so the core framebuffer + RFB server stay dependency-light."
   :depends-on ("glass/fb" "scribe")
   :serial t
-  :components ((:module "src" :serial t :components ((:file "text")))))
+  :components ((:module "src" :serial t :components ((:file "text") (:file "openlook") (:file "look")))))
 
 (asdf:defsystem :glass/desk
   :description "A minimal desktop on a glass framebuffer with no McCLIM: windows you drag by the
@@ -131,12 +131,13 @@ functions over the app contract both desktops host (glass/desk and glass/wm), an
 *STANDARD-APPS*, the menu they make."
   :depends-on ("glass/desk" "glass/text")
   :serial t
-  :components ((:module "src" :serial t :components ((:file "desk-apps")
+  :components ((:module "src" :serial t :components (;; a railway station clock, to watch the frame rate by; the
+                                                     ;; Clock's dial is drawn with its bars and discs
+                                                     (:file "station-clock")
+                                                     (:file "desk-apps")
                                                      ;; Media's Stations panel: internet radio
                                                      ;; through spool, found by name (no dependency)
-                                                     (:file "media-radio")
-                                                     ;; a railway station clock, to watch the frame rate by
-                                                     (:file "station-clock")))))
+                                                     (:file "media-radio")))))
 
 (asdf:defsystem :glass/media-folder
   :description "What Media's folder tabs (Pictures, Documents) share: a folder never left for one
@@ -212,7 +213,7 @@ loop).  GLASS/WM is this plus SERVE-WM and the root menu's Lisp and Terminal."
   :depends-on ("glass" "glass/text")
   :serial t
   :components ((:module "src/wm" :serial t
-                :components ((:file "package") (:file "chrome") (:file "wm") (:file "rack") (:file "capture")))))
+                :components ((:file "package") (:file "chrome") (:file "workspace") (:file "wm") (:file "rack") (:file "capture")))))
 
 (asdf:defsystem :glass/wm
   :description "The McCLIM desktop's window manager without McCLIM: OPEN LOOK chrome, raise and

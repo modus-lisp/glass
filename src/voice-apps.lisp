@@ -113,13 +113,12 @@
 
 ;;; ---- drawing: buttons, a status line, a box of wrapped text ---------------------------------------------
 
-(defparameter +va-bg+ #x10141a)
-(defparameter +va-paper+ #x1c222b)
-(defparameter +va-ink+ #xe6ebf2)
-(defparameter +va-dim+ #x8b949e)
-(defparameter +va-button+ #x2f3b4d)
-(defparameter +va-accent+ #x5abe82)
-(defparameter +va-caret+ #xe0a800)
+(define-symbol-macro +va-bg+ (glass:look :paper))
+(define-symbol-macro +va-paper+ (glass:look :well))
+(define-symbol-macro +va-ink+ (glass:look :ink))
+(define-symbol-macro +va-dim+ (glass:look :dim))
+(define-symbol-macro +va-accent+ (glass:look :good))
+(define-symbol-macro +va-caret+ (glass:look :warm))
 
 (defstruct (%va-button (:constructor %va-button (label x y w h))) label x y w h)
 
@@ -136,10 +135,7 @@
 
 (defun %va-draw-buttons (fb buttons)
   (dolist (b buttons)
-    (glass:fb-rect fb (%va-button-x b) (%va-button-y b) (%va-button-w b) (%va-button-h b) +va-button+)
-    (let ((tw (glass:text-width (%va-button-label b) :size 15 :font (glass:default-font t))))
-      (glass:fb-text fb (+ (%va-button-x b) (floor (- (%va-button-w b) tw) 2)) (+ (%va-button-y b) 8)
-                     (%va-button-label b) :size 15 :color +va-ink+ :font (glass:default-font t)))))
+    (glass:fb-button fb (%va-button-x b) (+ (%va-button-y b) 5) (%va-button-w b) 24 (%va-button-label b))))
 
 (defun %va-draw-box (fb text y h &key caret)
   "TEXT wrapped in a box from Y, H tall; its last rows when it is longer than the box.  CARET: a caret
@@ -148,7 +144,7 @@
          (rows (loop for line in (%va-lines text) append (or (%wrap line (- w 40) size font) (list ""))))
          (fit (max 1 (floor (- h 16) lh)))
          (shown (last rows fit)))
-    (glass:fb-rect fb 12 y (- w 24) h +va-paper+)
+    (glass:fb-pane fb 12 y (- w 24) h)
     (loop for row in shown for k from 0
           do (glass:fb-text fb 20 (+ y 8 (* k lh)) row :size size :color +va-ink+ :font font))
     (when caret
@@ -253,7 +249,7 @@
                    (glass:fb-fill fb +va-bg+)
                    (%va-draw-box fb text 12 (- h 136))
                    ;; the meter, under the box
-                   (glass:fb-rect fb 12 (- h 116) (- w 24) 8 +va-paper+)
+                   (glass:fb-rect fb 12 (- h 116) (- w 24) 8 (glass:look :edge))
                    (glass:fb-rect fb 12 (- h 116) (floor (* (- w 24) meter) 100) 8 +va-accent+)
                    (%va-draw-buttons fb buttons)
                    (%va-draw-status fb (- h 56) headline detail)))))

@@ -212,17 +212,17 @@
   (when (%ra-file-playing-p)
     (ignore-errors (funcall (%ra-fn "PAUSE" "WARP-MEDIA") (%ra-file-player)))))
 
-;;; ---- look: warp's Media palette, so the panel reads as part of the window ---------------------
+;;; ---- look: warp's Media's, so the panel reads as part of the window ---------------------
 
-(defparameter +ra-bg+      #x0c0e12)
-(defparameter +ra-row+     #x161a20)
-(defparameter +ra-sel+     #x26303c)
-(defparameter +ra-head+    #x1e2530)
-(defparameter +ra-control+ #x232a36)
-(defparameter +ra-fg+      #xdce4ec)
-(defparameter +ra-dim+     #x8a949c)
-(defparameter +ra-on+      #x5abe82)
-(defparameter +ra-bad+     #xf04646)
+(define-symbol-macro +ra-bg+      (glass:look :paper))
+(define-symbol-macro +ra-row+     (glass:look :well))
+(define-symbol-macro +ra-sel+     (glass:look :sel))
+(define-symbol-macro +ra-head+    (glass:look :paper))   ; its band and what is playing
+(define-symbol-macro +ra-control+ (glass:look :plate))
+(define-symbol-macro +ra-fg+      (glass:look :ink))
+(define-symbol-macro +ra-dim+     (glass:look :dim))
+(define-symbol-macro +ra-on+      (glass:look :good))
+(define-symbol-macro +ra-bad+     (glass:look :bad))
 
 (defparameter *ra-row-h* 36 "A station row: a fingertip tall, the whole row the target.")
 (defparameter *ra-head-h* 36)
@@ -321,8 +321,7 @@
 
 (defun %ra-control (pn x y w h icon label action)
   (let ((fb (panel-fb pn)))
-    (glass:fb-rect fb x y w h +ra-control+)
-    (glass:fb-rect fb x y 1 h +ra-bg+)
+    (glass:fb-plate fb (+ x 2) (+ y 3) (- w 4) (- h 6))
     (%ra-icon fb icon (+ x (floor w 2)) (+ y (floor h 2)) +ra-fg+)
     (%ra-target pn x y w h action label)))
 
@@ -370,7 +369,7 @@
     (setf (panel-targets pn) '())
     (glass:fb-rect fb 0 y0 w (panel-height pn) +ra-bg+)
     ;; the head: what this is, and the pager when there is more than a page
-    (glass:fb-rect fb 0 y0 w *ra-head-h* +ra-head+)
+    (glass:fb-groove fb 0 y0 w)
     (%ra-text fb 8 (%ra-baseline y0 *ra-head-h* 12) "Stations" :size 12)
     (let ((info (if (> pages 1)
                     (format nil "~d stations  ~d/~d" n (1+ page) pages)
@@ -387,7 +386,7 @@
     ;; now playing: the stream's title, the station and LIVE, play/pause and stop
     (let ((ny (+ y0 *ra-head-h*)))
       (multiple-value-bind (line1 line2 colour active) (%ra-now tu)
-        (glass:fb-rect fb 0 ny w *ra-now-h* (if active +ra-sel+ +ra-row+))
+        (glass:fb-rect fb 0 ny w *ra-now-h* +ra-head+)
         (let ((room (- w 16 (if (%ra-spool-p) (* 2 *ra-control-w*) 0))))
           (%ra-text fb 10 (+ ny 18) (%ra-fit line1 room 13) :size 13 :color (if active +ra-fg+ +ra-dim+))
           (%ra-text fb 10 (+ ny 36) (%ra-fit line2 room 10) :size 10 :color colour)))
@@ -407,7 +406,7 @@
                       (this (and on tuned (string= (cdr s) (cdr tuned))))
                       (host (%ra-host (cdr s))))
                  (glass:fb-rect fb 0 ry w *ra-row-h* (if this +ra-sel+ +ra-row+))
-                 (glass:fb-rect fb 0 (+ ry *ra-row-h* -1) w 1 +ra-bg+)
+                 (glass:fb-rect fb 0 (+ ry *ra-row-h* -1) w 1 (glass:look :row))
                  (%ra-text fb (- w 10 (%ra-width host 10)) (%ra-baseline ry *ra-row-h* 10) host
                            :size 10 :color +ra-dim+)
                  (%ra-text fb 10 (%ra-baseline ry *ra-row-h* 12)
@@ -560,10 +559,10 @@
    for its share is drawn a size smaller."
   (let* ((fw (glass:fb-width fb)) (w (%media-strip-share fw)) (h *media-tab-h*) (n (length keys))
          (share (floor w n)))
-    (glass:fb-rect fb 0 0 fw h +ra-head+)
+    (glass:fb-rect fb 0 0 fw h +ra-bg+)
     (when (< w fw)                       ; the + square: two bars, a third of the square long
       (let* ((cx (+ w (floor (- fw w) 2))) (cy (floor h 2)) (r (floor h 6)))
-        (glass:fb-rect fb w 6 1 (- h 12) +ra-bg+)
+        (glass:fb-plate fb (+ w 2) 3 (- fw w 4) (- h 6))
         (glass:fb-rect fb (- cx r) (1- cy) (1+ (* 2 r)) 2 +ra-fg+)
         (glass:fb-rect fb (1- cx) (- cy r) 2 (1+ (* 2 r)) +ra-fg+)))
     (loop for key in keys
@@ -573,12 +572,9 @@
           for label = (cdr (assoc key +media-tab-labels+))
           for size = (if (<= (%ra-width label 13) (- tw 12)) 13 11)
           for on = (eq key tab)
-          do (when on (glass:fb-rect fb x 0 tw h +ra-sel+))
-             (let ((label (%ra-fit label (- tw 8) size)))
-               (%ra-text fb (+ x (floor (- tw (%ra-width label size)) 2)) (%ra-baseline 0 (- h 3) size) label
-                         :size size :color (if on +ra-fg+ +ra-dim+)))
-             (when on (glass:fb-rect fb x (- h 3) tw 3 +ra-on+))
-             (when (plusp i) (glass:fb-rect fb x 6 1 (- h 12) +ra-bg+)))))
+          ;; OPEN LOOK's row of choices that touch, the one made pressed in
+          do (glass:fb-choice fb (+ x 2) 3 (- tw (if (= i (1- n)) 4 2)) (- h 6) (%ra-fit label (- tw 12) size) on
+                              :size size :font (glass:default-font on)))))
 
 (defun media-app (fb)
   "Media: tabs -- Music (warp's player over *MEDIA-ROOT*, which needs warp-media/glass loaded),
@@ -609,7 +605,7 @@
                   nil))))
     (let* ((w (glass:fb-width fb)) (th *media-tab-h*)
            (bh (max 1 (- (glass:fb-height fb) th)))
-           (music (and (member :music keys) (glass:make-framebuffer w bh #x0c0e12 (glass:fb-format fb))))
+           (music (and (member :music keys) (glass:make-framebuffer w bh (glass:look :paper) (glass:fb-format fb))))
            (stations (glass:make-framebuffer w bh +ra-bg+ (glass:fb-format fb)))
            ;; the lazy tabs: KEY -> (FB . PART), PART (ON-KEY ON-POINTER DIRTY-P CLOSE-FN) once shown
            (lazy (loop for (key) in +media-lazy-tabs+
@@ -647,7 +643,7 @@
                      (case key
                        (:music (if music-resize
                                    (funcall music-resize pw ph)
-                                   (glass:fb-resize music pw ph #x0c0e12)))
+                                   (glass:fb-resize music pw ph (glass:look :paper))))
                        (:stations nil)
                        (t (let ((made (cdr (cdr (assoc key lazy)))))
                             (when (and made (fifth made)) (funcall (fifth made) pw ph))))))))
@@ -758,7 +754,7 @@
                       (glass:fb-resize fb nw nh +ra-bg+)
                       (setf w nw)
                       (when music
-                        (if music-resize (funcall music-resize nw nbh) (glass:fb-resize music nw nbh #x0c0e12)))
+                        (if music-resize (funcall music-resize nw nbh) (glass:fb-resize music nw nbh (glass:look :paper))))
                       (glass:fb-resize stations nw nbh +ra-bg+)
                       (radio-panel-resized panel :whole t)
                       (loop for (nil . (pfb . made)) in lazy

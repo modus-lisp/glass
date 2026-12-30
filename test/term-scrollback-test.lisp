@@ -110,7 +110,7 @@
            (at (fb x y) (logand #xffffff (glass:fb-get fb x y))))
     (feed "~c[c" e) (check "asked, it says it draws them" (search "?62;4;" (first said)))
     (let ((fb (picture "#1;2;100;0;0#2;2;0;0;100#1!10~~$#2!3?!2@-#2B")))
-      (check "its size" (equal (size fb) '(10 8))) (check "red, blue over it, blue below" (equal (list (at fb 0 0) (at fb 3 0) (at fb 3 1) (at fb 0 7) (at fb 5 7)) '(#xff0000 #x0000ff #xff0000 #x0000ff 0))))
+      (check "its size" (equal (size fb) '(10 8))) (check "red, blue over it, blue below" (equal (list (at fb 0 0) (at fb 3 0) (at fb 3 1) (at fb 0 7) (at fb 5 7)) (list #xff0000 #x0000ff #xff0000 #x0000ff (glass:look :well)))))
     (check "hue, lightness, saturation" (equal (loop for h in '(0 120 240) collect (at (picture "#5;1;~d;50;100#5@" h) 0 0)) '(#x0000ff #xff0000 #x00ff00)))
     (let ((t0 (get-internal-real-time)))
       (check "a thousand million of them are 2048" (equal (size (picture "!999999999~~!999999999~~~a" (make-string 9999 :initial-element #\~))) '(2048 6)))

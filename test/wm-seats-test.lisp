@@ -18,14 +18,29 @@
 
 (defpackage #:glass-wm-seats-test (:use #:cl))
 (in-package #:glass-wm-seats-test)
+(setf glass.wm:*wm-title-buttons* t)          ; the close box at the mouse's size too
 
 (defvar *fails* 0)
 (defun check (name ok &optional detail)
   (format t "~&SEATS ~:[FAIL~;ok  ~] ~a~@[   ~a~]~%" ok name detail)
   (unless ok (incf *fails*)))
 
-(defconstant +title-grey+ #xcccccc)
-(defparameter +teal+ (glass:rgb 61 122 138))
+(defconstant +title-white+ #xffffff)
+(glass:use-look :light)                   ; the colours this looks for
+(defparameter +teal+ glass.wm:*wm-bg*)
+
+;; the desk's own Clock moves once a minute: one that shows the seconds in its place, to see a change arrive
+(defun seconds-app (fb)
+  (let ((last nil))
+    (values nil nil
+            (lambda ()
+              (let ((now (get-universal-time)))
+                (unless (eql now last)
+                  (setf last now)
+                  (glass:fb-fill fb (glass:look :paper))
+                  (glass:fb-text fb 16 20 (multiple-value-bind (s m h) (decode-universal-time now) (format nil "~2,'0d:~2,'0d:~2,'0d" h m s)) :size 40 :color (glass:look :ink))
+                  t))))))
+(defun apps () (cons '("Clock" seconds-app :width 260 :height 110) (remove "Clock" (glass.wm::wm-available-apps) :key #'first :test #'string=)))
 
 (defun pixels (fb) (copy-seq (glass:fb-pixels fb)))
 
@@ -95,6 +110,10 @@
                                   :clipboard (glass:make-clipboard))))
     (glass.wm::wm-seat-viewers wm b 1)
     (glass.wm:wm-tick wm)
+    ;; but for who has the keys, which the title bars say: nobody yet at B
+    (check "a new seat's screen shows no window with its keys"
+           (and (null (glass.wm:seat-focus b)) (not (equalp (glass:fb-pixels screen) (glass:fb-pixels (glass.wm:seat-fb b))))))
+    (as-seat (a) (glass.wm::%focus wm nil)) (glass.wm:wm-tick wm)
     (check "a new seat sees the session as it stands (B's screen = A's), holding no record"
            (and (equalp (glass:fb-pixels screen) (glass:fb-pixels (glass.wm:seat-fb b)))
                 (zerop (glass.wm:seat-view-count b))))
@@ -256,7 +275,7 @@
 
 (let* ((port (free-port))
        (session (nth-value 3 (let ((*trace-output* (make-broadcast-stream)) (*error-output* (make-broadcast-stream)))
-                               (glass.wm:start-wm port :width 800 :height 600
+                               (glass.wm:start-wm port :width 800 :height 600 :apps (apps)
                                                        :open '("Clock" "Paint" "Notes"))))))
   (check "START-WM's fourth value is the session; its port designates it too"
          (and session (eq session (glass.wm:wm-session port))))
@@ -266,7 +285,7 @@
     ;; Clock 520,62 (260x110); Paint 68,90 (320x240); Notes 96,118 (420x300) on top.
     (settle)
     (drag a 150 51 630 51)
-    (check "(A put the Clock at the right)" (= #x10141a (at a 600 160)))
+    (check "(A put the Clock at the right)" (= (glass:look :paper) (at a 600 160)))
     (let* ((bport (glass.wm:wm-seat-port port "phone-B"))
            (b (view bport)))
       (check "WM-SEAT-PORT gives a key a port of its own" (and (integerp bport) (/= bport port)))
@@ -279,8 +298,8 @@
       (click a 1 300 300) (click a 0 300 300) (settle)
       (let ((notes-before (region a 110 130 500 200)))
         (click b 1 75 200) (click b 0 75 200) (settle)
-        (check "B's press raised Paint on B's screen: Paint's paper where Notes' title bar is on A"
-               (and (= +title-grey+ (at a 200 105)) (= #xf4f1ea (at b 200 105))))
+        (check "B's press raised Paint on B's screen: Paint's paper where the line under Notes' title is on A"
+               (and (= 0 (at a 200 117)) (= (glass:look :well) (at b 200 117))))
         (dolist (k '(104 105)) (glass-client:remote-key a t k) (glass-client:remote-key a nil k))
         (settle)
         (check "after B's press A's keys still reach A's Notes (B took neither A's pointer nor focus)"
@@ -288,9 +307,9 @@
       ;; B drags Notes down by its visible title (right of Paint)
       (drag b 450 105 450 255)
       (check "B's drag: on B's screen Notes' title bar is lower and its old place is workspace"
-             (and (= +title-grey+ (at b 450 255)) (= +teal+ (at b 450 105))))
+             (and (= +title-white+ (at b 450 255)) (= +teal+ (at b 450 105))))
       (check "B's drag: A's screen still has Notes where it was (pixel-checked)"
-             (and (= +title-grey+ (at a 450 105)) (/= +title-grey+ (at a 450 255))))
+             (and (= +title-white+ (at a 450 105)) (= 0 (at a 450 117)) (/= 0 (at a 450 267))))
       ;; the Clock ticks on both
       (let ((ca (region a 530 70 700 120)) (cb (region b 530 70 700 120)))
         (check "a window's content change (the Clock ticking) reaches both seats"
@@ -322,11 +341,11 @@
         (settle)
         (check "reconnecting with the same key returns the same seat's port" (eql bport bport2))
         (check "and that seat still has B's arrangement (Notes moved, Paint raised)"
-               (and (= +title-grey+ (at b2 450 255)) (= +teal+ (at b2 450 105)) (= #xf4f1ea (at b2 200 105))))
+               (and (= +title-white+ (at b2 450 255)) (= +teal+ (at b2 450 105)) (= (glass:look :well) (at b2 200 117))))
         (let* ((cport (glass.wm:wm-seat-port port "phone-C")) (c (view cport)))
           (settle)
           (check "a different key gets a different seat, which inherits A's arrangement, not B's"
-                 (and (/= cport bport) (= +title-grey+ (at c 450 105)) (= +title-grey+ (at c 200 105))))
+                 (and (/= cport bport) (= +title-white+ (at c 450 105)) (= +title-white+ (at c 200 105))))
           (glass-client:remote-stop c))
         ;; B's screen size
         (let ((a-px (region a 0 175 519 600)))

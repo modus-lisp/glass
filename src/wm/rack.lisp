@@ -221,7 +221,7 @@
    they are.  Returns LAYOUT."
   (setf (wm-layout wm) layout (wm-rack-drag wm) nil (wm-rack-press wm) nil (wm-rack-lift wm) nil
         *wm-title-scale* (if (eq layout :rack) *rack-title-scale* nil))
-  (dolist (s (wm-surfaces wm)) (setf (surf-deco-fb s) nil))       ; the bars at their new height
+  (dolist (s (wm-surfaces wm)) (forget-deco s))       ; the bars at their new height
   (when (eq layout :rack)
     (setf (wm-rack-order wm) nil)
     (let ((i 0))

@@ -28,7 +28,7 @@
    CLIENTS and STOP are SERVE-MULTI's.  Returns when the network side does."
   ;; The faces, loaded HERE: the compositor draws text, and a font it loaded itself could not
   ;; go in the shared cache on modus.
-  (glass:default-font) (glass:default-font t)
+  (glass:default-font) (glass:default-font t) (glass:other-font)
   (let* ((fb (glass:make-framebuffer width height *bg*))
          (inbox (glass::%share (glass::make-rfb-mailbox)))
          (wake (glass:make-wake))

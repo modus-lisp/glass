@@ -1,23 +1,25 @@
-;;;; src/wm/chrome.lisp — how the window manager looks: density, title bars, blits, menus.
+;;;; src/wm/chrome.lisp — how the window manager looks: density, the window's frame, blits, menus.
 ;;;;
-;;;; Copied from backend/wm.lisp and backend/backend.lisp (the McCLIM desktop), which drew all of
-;;;; this with glass primitives and scribe already.  What changed: no McCLIM mirrors, so no
-;;;; per-mirror decoration cache and no holder-tinted title bar; and a CLOSE BOX at the right of
-;;;; the title bar, which OPEN LOOK never had (Quit lives on the wedge's Window Menu) but which a
-;;;; touch screen wants -- the lean desk had one, and a phone has no other way to close a window
-;;;; in one tap.
+;;;; OPEN LOOK as OpenWindows drew it on a workstation's screen in 1990 (or that in the dark: WM-SET-LOOK): white windows inside a black line, resize
+;;;; corners at all four, the title in bold, the window menu's button at its left, a rule under it --
+;;;; and for the window that has the keyboard a heavy one, and another above.  The sizes were measured on a picture
+;;;; of that screen; the text and the button are its own bitmaps (openlook.lisp).
+;;;;
+;;;; It had no close box: a window goes by its menu.  A finger wants one, so title bars drawn larger than the
+;;;; mouse's have it (*WM-TITLE-BUTTONS*).
 
 (in-package #:glass.wm)
 
 ;;; ---- density -------------------------------------------------------------------------------
 
-(defconstant +wm-titleh-1x+ 22 "OPEN LOOK title-bar height, in DESIGN pixels (1x).")
-(defconstant +wm-border-1x+ 1  "Window border thickness, in DESIGN pixels (1x).")
-(defconstant +menu-itemh-1x+ 20 "Height of one menu item, in DESIGN pixels (1x).")
-(defconstant +menu-titleh-1x+ 20 "Height of the menu title strip, in DESIGN pixels (1x).")
+(defconstant +wm-titleh-1x+ 22 "The title bar's height, its rule included, in DESIGN pixels (1x).")
+(defconstant +wm-border-1x+ 6  "A window's frame, its outline included, in DESIGN pixels (1x).")
+(defconstant +menu-itemh-1x+ 18 "Height of one menu item, in DESIGN pixels (1x).")
+(defconstant +menu-titleh-1x+ 27 "Height of a menu above its first item, in DESIGN pixels (1x).")
+(defconstant +menu-foot-1x+ 8 "And below its last.")
 
 (defvar *wm-scale* 1
-  "The density the chrome is drawn and hit-tested at: 1 is the McCLIM desktop's 1x.  A host on
+  "The density the chrome is drawn and hit-tested at: 1 is a workstation's.  A host on
    a dense screen (a phone at one desk pixel per device pixel) sets it to 2 for touch-sized
    title bars and menu rows.  Drawing and hit testing both read it, so they cannot disagree.")
 
@@ -26,39 +28,71 @@
    bars smaller than the menus: on a phone a 44-pixel bar over every window of a rack of three is
    a sixth of the screen, while a menu row still wants a finger's height.")
 
+(defvar *wm-title-buttons* :touch
+  "A close box and a settings button at the right of the title bar?  T, NIL, or :TOUCH: only where title bars are
+   drawn larger than 1x, for a finger.  Without them both are in the window's menu, as OPEN LOOK had it.")
+
 (declaim (inline title-scale))
 (defun title-scale () (or *wm-title-scale* *wm-scale*))
+
+(defun title-buttons-p ()
+  (if (eq *wm-title-buttons* :touch) (> (title-scale) 1) *wm-title-buttons*))
+
+(declaim (inline %px))
+(defun %px (n) "N design pixels at the current density, at least one." (max 1 (round (* n *wm-scale*))))
 
 (declaim (inline wm-titleh wm-border))
 (defun wm-titleh ()
   "The title bar's height: 0 when *WM-TITLE-SCALE* is 0 -- no title bars (the rack's units)."
   (if (eql *wm-title-scale* 0) 0 (max 1 (round (* +wm-titleh-1x+ (title-scale))))))
-(defun wm-border () (max 1 (round (* +wm-border-1x+ *wm-scale*))))
-(defun wm-size (n) "A chrome text size N at the current density." (max 1 (round (* n *wm-scale*))))
-(defun menu-itemh () (max 1 (round (* +menu-itemh-1x+ *wm-scale*))))
-(defun menu-titleh () (max 1 (round (* +menu-titleh-1x+ *wm-scale*))))
+(defun wm-border ()
+  "The frame's thickness: a line only when *WM-TITLE-SCALE* is 0 (the rack's units)."
+  (if (eql *wm-title-scale* 0) (%px 1) (%px +wm-border-1x+)))
+(defun wm-size (n) "A chrome text size N at the current density." (%px n))
+(defun menu-itemh () (%px (if (glass:relief-p) 20 +menu-itemh-1x+)))
+(defun menu-titleh () (%px (if (glass:relief-p) 33 +menu-titleh-1x+)))      ; room for the line scored under it
 
 ;;; ---- colours ---------------------------------------------------------------------------------
+;;; The desk's look (look.lisp), which the applications draw in too: a frame and what is in it are one surface.  In the
+;;; dark it has relief; the light one is OpenWindows on a screen of black and white, all of it lines.
 
-(defparameter +wm-teal+ (glass:rgb 61 122 138) "The Sun workspace background.")
-(defparameter *wm-bg* +wm-teal+ "The workspace colour (milestone 1 has no wallpaper).")
-(defparameter +wm-title-bg+ (glass:rgb 204 204 204) "OPEN LOOK title-bar grey.")
-(defparameter +menu-bg+ (glass:rgb 208 208 208) "Menu background grey.")
-(defparameter +menu-title-bg+ (glass:rgb 188 188 188) "Menu title strip.")
-(defparameter +menu-hi+ (glass:rgb 61 122 138) "Highlighted item (teal).")
+(define-symbol-macro *wm-look* glass:*look*)
+(define-symbol-macro *wm-looks* glass:*looks*)
+(define-symbol-macro *wm-paper* (glass:look :paper))
+(define-symbol-macro *wm-ink* (glass:look :ink))
+(define-symbol-macro *wm-line* (glass:look :line))
+(define-symbol-macro *wm-dim* (glass:look :dim))
+(define-symbol-macro *wm-bg* (glass:look :workspace))
+
+;;; ---- shapes ----------------------------------------------------------------------------------
+
+(defun fb-capsule (fb x y w h &key (radius (floor h 2)) (line 1) (heavy line) (ink *wm-line*) (paper *wm-paper*))
+  "An outline with round ends: LINE thick at the top and left, HEAVY at the bottom and right, PAPER inside."
+  (glass:fb-round fb x y w h radius ink)
+  (glass:fb-round fb (+ x line) (+ y line) (- w line heavy) (- h line heavy) (max 0 (- radius line)) paper))
+
+(defun wm-submenu-arrow (fb x y color &optional (paper *wm-paper*))
+  "The hollow arrow of an item with a menu of its own, 8 x 9 design pixels at (X,Y)."
+  (let* ((w (%px 8)) (h (logior 1 (%px 9))) (half (floor h 2)) (line (%px 1)))
+    (flet ((tri (x y w half color)
+             (loop for i from (- half) to half
+                   for n = (- w (floor (* (abs i) w) (1+ half)))
+                   do (glass:fb-rect fb x (+ y half i) n 1 color))))
+      (tri x y w half color)
+      ;; and the same smaller, inside it
+      (let ((ih (- half line line)))
+        (when (plusp ih) (tri (+ x line) (+ y (- half ih)) (max 1 (- w (* 3 line))) ih paper))))))
 
 ;;; ---- the title bar ---------------------------------------------------------------------------
 
 (defun wm-menu-button-box ()
-  "The window-menu wedge's (values X Y SIZE) inside a title bar, at the current density.  One
+  "The window menu button's (values X Y SIZE) inside a title bar, at the current density.  One
    definition, read by the renderer and the hit test, so the two cannot drift."
-  (let* ((h (wm-titleh))
-         (pad (max 2 (round (* 4 (title-scale)))))
-         (size (max 4 (- h (* 2 pad)))))
-    (values pad pad size)))
+  (let ((s (title-scale)))
+    (values (max 1 (round (* (if (glass:relief-p) 3 9) s))) (max 1 (round (* 2 s))) (max 4 (round (* (if (glass:relief-p) 15 16) s))))))
 
 (defun wm-close-button-box (width)
-  "The close box's (values X Y SIZE) inside a title bar WIDTH wide: the wedge's square, mirrored
+  "The close box's (values X Y SIZE) inside a title bar WIDTH wide: the window button's square, mirrored
    to the right-hand end."
   (multiple-value-bind (pad py size) (wm-menu-button-box)
     (values (- width pad size) py size)))
@@ -66,61 +100,58 @@
 (defun wm-props-button-box (width)
   "The settings button's (values X Y SIZE) inside a title bar WIDTH wide: the square left of the close box."
   (multiple-value-bind (pad py size) (wm-menu-button-box)
-    (values (- width (* 2 (+ pad size))) py size)))
+    (values (- width pad (* 2 size) (floor pad 2)) py size)))
 
-(defun %bevel (tb bx by bs)
-  "A raised OPEN LOOK button square at (BX,BY), BS on a side."
-  (glass:fb-rect tb bx by bs bs (glass:rgb 188 188 188))
-  (glass:fb-hline tb bx by bs glass:+white+)
-  (glass:fb-vline tb bx by bs glass:+white+)
-  (glass:fb-hline tb bx (+ by bs -1) bs (glass:rgb 77 77 77))
-  (glass:fb-vline tb (+ bx bs -1) by bs (glass:rgb 77 77 77)))
+(defun %button (tb bx by bs)
+  "A square button's outline, as the window button's: a line, two at the right and the bottom, the corners off."
+  (if (glass:relief-p)
+      (glass:fb-plate tb bx by bs bs :l (%px 1))
+      (fb-capsule tb bx by bs bs :radius (%px 2) :line (%px 1) :heavy (%px 2))))
 
-(defun wm-render-titlebar (title width &key (close t) props)
-  "A framebuffer of an OPEN LOOK title bar WIDTH px wide: the window-menu wedge at the left, the
-   bold title centred, (CLOSE) a close box at the right and (PROPS) a settings button beside it, three
-   sliders.  A title too long for the room between them is cut.  Glass primitives and scribe only."
+(defun wm-render-titlebar (title width &key (close (title-buttons-p)) (props nil) pin focus)
+  "A framebuffer of a title bar WIDTH px wide: the window menu's button at the left (PIN: the pushpin of a menu
+   kept open), the bold title centred, (CLOSE) a close box at the right and (PROPS) a settings button beside it,
+   three sliders.  FOCUS: it has the keyboard, and in a look with relief the bar is sunk.  A title too long for the room between them is cut.  The rules are WM-FRAME's."
   (let* ((*wm-scale* (title-scale))      ; the bar is drawn at the title bars' density
          (h (wm-titleh))
-         (tb (glass:make-framebuffer (max 1 width) h +wm-title-bg+)))
-    (glass:fb-hline tb 0 (1- h) width (glass:rgb 120 120 120))                ; bottom shadow line
+         (tb (glass:make-framebuffer (max 1 width) h *wm-paper*)))
+    (when (and focus (glass:relief-p)) (glass:fb-pane tb 0 0 (max 1 width) (- h (%px 3)) :l (%px 1)))
     (multiple-value-bind (bx by bs) (wm-menu-button-box)
-      (%bevel tb bx by bs)
-      ;; the wedge, sized from the box
-      (let* ((wh (max 2 (round (* 4 *wm-scale*))))
-             (ww (max 3 (1- (* 2 wh))))
-             (cx (+ bx (floor bs 2)))
-             (cy (+ by (floor (- bs wh) 2))))
-        (dotimes (i wh)
-          (glass:fb-hline tb (- cx (floor (- ww (* 2 i)) 2)) (+ cy i)
-                          (max 1 (- ww (* 2 i))) glass:+black+))))
-    (when (and close (> width (* 4 h)))
+      (cond (pin (glass:olgl tb bx (+ by (%px 1)) 20 (%px 12) *wm-ink*))
+            ((glass:relief-p)
+             (%button tb bx by bs)
+             (glass:fb-tri tb (+ bx (%px 3)) (+ by (%px 3)) (- bs (%px 6)) *wm-ink* :down (glass:look :plate) (%px 1)))
+            (t (glass:olgl tb bx by 22 (%px 12) *wm-ink*))))
+    (setf close (and close (not pin) (> width (* 4 h))))
+    (when close
       (multiple-value-bind (bx by bs) (wm-close-button-box width)
-        (%bevel tb bx by bs)
-        ;; an X, inset a quarter of the box, a stroke as thick as the density
-        (let* ((in (max 2 (floor bs 4))) (n (- bs (* 2 in))) (th (max 1 (round *wm-scale*))))
+        (%button tb bx by bs)
+        ;; an X, inset a third of the box, a stroke as thick as the density
+        (let* ((in (max 2 (floor bs 3))) (n (- bs (* 2 in))) (th (%px 1)))
           (dotimes (i n)
-            (glass:fb-rect tb (+ bx in i) (+ by in i) th th glass:+black+)
-            (glass:fb-rect tb (+ bx in (- n 1 i)) (+ by in i) th th glass:+black+)))))
-    (setf props (and props (> width (* 5 h))))
+            (glass:fb-rect tb (+ bx in i) (+ by in i) th th *wm-ink*)
+            (glass:fb-rect tb (+ bx in (- n 1 i)) (+ by in i) th th *wm-ink*)))))
+    (setf props (and props (title-buttons-p) (> width (* 5 h))))
     (when props
       (multiple-value-bind (bx by bs) (wm-props-button-box width)
-        (%bevel tb bx by bs)
+        (%button tb bx by bs)
         ;; three lines, a knob on each
-        (let* ((in (max 2 (floor bs 5))) (n (- bs (* 2 in))) (th (max 1 (round *wm-scale*))) (k (max 2 (* 2 th))))
+        (let* ((in (max 2 (floor bs 4))) (n (- bs (* 2 in))) (th (%px 1)) (k (max 2 (* 2 th))))
           (loop for i from 0 below 3 for knob in '(2/3 1/4 1/2)
                 for y = (+ by in (round (* i (- n th)) 2))
-                do (glass:fb-rect tb (+ bx in) y n th glass:+black+)
-                   (glass:fb-rect tb (+ bx in (round (* knob (- n k)))) (- y th) k (* 3 th) glass:+black+)))))
-    (let* ((size (wm-size 12))
-           (font (glass:default-font t))
-           (left (+ h (round (* 6 *wm-scale*))))
-           (right (- width (if close h 0) (if props h 0) (round (* 6 *wm-scale*))))
-           (title (wm-fit-title title size font (- right left)))
-           (tw (glass:text-width title :size size :font font))
-           (ty (max 0 (floor (- h size) 2))))
-      (glass:fb-text tb (max left (min (floor (- width tw) 2) (- right tw))) ty title
-                     :size size :color glass:+black+ :font font))
+                do (glass:fb-rect tb (+ bx in) y n th *wm-ink*)
+                   (glass:fb-rect tb (+ bx in (round (* knob (- n k)))) (- y th) k (* 3 th) *wm-ink*)))))
+    (multiple-value-bind (bx by bs) (wm-menu-button-box)
+      (let* ((size (wm-size 12)) (font (glass:default-font t))
+             (gap (%px 6))
+             (left (+ bx bs gap))
+             (right (- width (cond (props (- width (wm-props-button-box width))) (close (- width (wm-close-button-box width))) (t bx)) gap))
+             (title (wm-fit-title title size font (- right left)))
+             (tw (glass:text-width title :size size :font font)))
+        ;; its capitals centred on the button
+        (glass:fb-text tb (max left (min (floor (- width tw) 2) (- right tw)))
+                       (- (+ by (%px 12)) (glass:text-ascent font size)) title
+                       :size size :color (if (or focus pin (not (glass:relief-p))) *wm-ink* *wm-dim*) :font font)))
     tb))
 
 (defun wm-fit-title (title size font room)
@@ -224,100 +255,135 @@
                 (replace dpx spx :start1 (+ drow dx0) :end1 (+ drow dx1)
                                  :start2 (+ srow (- dx0 ox)))))))))))
 
-(defun wm-corners (fb x y w h)
-  "OPEN LOOK L-shaped resize corner marks."
-  (let ((n (max 7 (round (* 7 *wm-scale*)))) (c glass:+black+))
-    (flet ((h* (px py len) (glass:fb-rect fb px py len 1 c))
-           (v* (px py len) (glass:fb-rect fb px py 1 len c)))
-      (h* x y n) (v* x y n)
-      (h* (- (+ x w) n) y n) (v* (- (+ x w) 1) y n)
-      (h* x (- (+ y h) 1) n) (v* x (- (+ y h) n) n)
-      (h* (- (+ x w) n) (- (+ y h) 1) n) (v* (- (+ x w) 1) (- (+ y h) n) n))))
+;;; ---- the frame ---------------------------------------------------------------------------------
 
-(defun wm-frame (fb cx cy cw ch deco content-fn)
+(defun wm-corner-size () "A resize corner's (values ARM THICKNESS): how long its two arms are, and how wide."
+  (values (%px 12) (%px 6)))
+
+(defun wm-corners (fb x y w h)
+  "The four resize corners of a frame whose box is X Y W H: a hollow L over each corner of the outline."
+  (multiple-value-bind (n th) (wm-corner-size)
+    (let ((l (%px 1)))
+      (flet ((corner (right bottom)
+               ;; the L in black, then in white a line's thickness inside itself
+               (flet ((bar (ax ay bw bh c)          ; AX AY from the corner inward
+                        (glass:fb-rect fb (if right (- (+ x w) ax bw) (+ x ax)) (if bottom (- (+ y h) ay bh) (+ y ay)) bw bh c)))
+                 (bar 0 0 n th *wm-line*) (bar 0 0 th n *wm-line*)
+                 (let ((face (if (glass:relief-p) (glass:look :plate) *wm-paper*)))
+                   (bar l l (- n l l) (- th l l) face) (bar l l (- th l l) (- n l l) face))
+                 (when (glass:relief-p)              ; the light on the edges that face it
+                   (let ((x0 (if right (- (+ x w) n) x)) (y0 (if bottom (- (+ y h) th) y)))
+                     (glass:fb-rect fb (+ x0 l) (+ y0 l) (- n l l) l (glass:look :hi)))
+                   (let ((x0 (if right (- (+ x w) th) x)) (y0 (if bottom (- (+ y h) n) y)))
+                     (glass:fb-rect fb (+ x0 l) (+ y0 l) l (- n l l) (glass:look :hi)))))))
+        (corner nil nil) (corner t nil) (corner nil t) (corner t t)))))
+
+(defun wm-frame (fb cx cy cw ch deco content-fn &key (rule t) (corners t) sunk)
   "Draw a decorated window: DECO title bar above the content at (CX,CY) size (CW,CH), the content
-   via CONTENT-FN, then the border and the corner marks."
-  (let* ((ty (- cy (wm-titleh))) (wx (- cx (wm-border))) (wy (- ty (wm-border)))
-         (ww (+ cw (* 2 (wm-border)))) (wh (+ (wm-titleh) ch (* 2 (wm-border)))))
+   via CONTENT-FN, and the frame round both.  RULE: the line under the title, T, or :FOCUS for the window with the
+   keyboard; CORNERS: it can be resized; SUNK: the content is a pane sunk in the frame (a look with relief).  Without a title bar (the rack) the frame is a line."
+  (let* ((b (wm-border)) (th (wm-titleh)) (ty (- cy th)) (wx (- cx b)) (wy (- ty b))
+         (ww (+ cw (* 2 b))) (wh (+ th ch (* 2 b))))
     (when deco (blit-fb deco cx ty fb))
     (funcall content-fn)
-    (glass:fb-frame fb wx wy ww wh glass:+black+ (wm-border))
-    (wm-corners fb wx wy ww wh)))
+    (if (zerop th)
+        (glass:fb-frame fb wx wy ww wh *wm-line* b)
+        (let ((line (%px 1)) (outline (%px 2)))
+          (glass:fb-frame fb wx wy ww wh *wm-paper* b)
+          (glass:fb-frame fb wx wy ww wh *wm-line* (if (glass:relief-p) line outline))
+          (when (glass:relief-p)
+            (glass:fb-relief fb (+ wx line) (+ wy line) (- ww line line) (- wh line line) :l line)
+            (when sunk (glass:fb-relief fb (- cx line) (- cy line) (+ cw line line) (+ ch line line) :down t :l line))
+            (setf rule nil))
+          ;; the rule under the title, and for the keyboard's window a heavy one and its fellow above
+          (when rule
+            (let ((n (if (eq rule :focus) outline line))) (glass:fb-rect fb cx (- cy n) cw n (if (eq rule :focus) *wm-ink* *wm-line*))))
+          (when (eq rule :focus)
+            (let ((in (if corners (+ (wm-corner-size) line) b)))
+              (glass:fb-rect fb (+ wx in) (- ty line) (max 0 (- ww (* 2 in))) outline *wm-ink*)))
+          (when corners (wm-corners fb wx wy ww wh))))))
 
 ;;; ---- menus -----------------------------------------------------------------------------------
-;;; Right-press the bare workspace for the root menu; the title-bar wedge for the Window Menu.  It
-;;; follows the pointer with a hover highlight; RELEASING on an item runs it.  An item whose
-;;; action is (:submenu ITEM...) opens a child menu to its right on hover.
+;;; Press the bare workspace for the root menu; the title bar's button for the window's.  It follows the pointer, a
+;;; ring round the item under it; RELEASING on an item runs it.  An item whose action is (:submenu ITEM...) opens a
+;;; child menu to its right on hover.  The PUSHPIN beside a menu's title keeps the menu open, as a window (WM-PIN-MENU).
 
 (defstruct wm-menu
   (x 0) (y 0) (hover -1) (title "Workspace") items fb (child nil)
   (scale 1)          ; the density the FB was drawn at, so the hit test divides by the same rows
   (last-mask 0)      ; the buttons as of the previous event, for edges
   ;; Has the click that OPENED this menu been let go?  Until then a release where it was pressed
-  ;; is that click's tail and does nothing: the wedge sits above the Window Menu, so a click on
+  ;; is that click's tail and does nothing: the button sits above the Window Menu, so a click on
   ;; it releases outside (which would dismiss), and a menu clamped near the screen's edge puts an
   ;; item under the pointer (which would choose it).  A tap opens a menu and leaves it open,
   ;; which a touch screen needs; press-drag-release -- the release somewhere else -- still works.
   (armed nil)
-  (origin nil))      ; (x . y) of the press that opened it
+  (origin nil)       ; (x . y) of the press that opened it
+  (pin nil))         ; has it a pushpin?
 
 (defun wm-submenu-p (action) (and (consp action) (eq (car action) :submenu)))
 (defun wm-item-action (item) (cdr item))
+(defun wm-item-label (item)
+  "What the menu says for ITEM: an application's name and three dots, for the window it opens."
+  (let ((a (wm-item-action item)))
+    (if (and (consp a) (eq (car a) :app)) (concatenate 'string (car item) "...") (car item))))
 (defun wm-menu-chain (root) (loop for m = root then (wm-menu-child m) while m collect m))
 
-(defun wm-menu-width (menu)
-  (let* ((font (glass:default-font t))
-         (w (+ (round (* 24 *wm-scale*))
-               (glass:text-width (wm-menu-title menu) :size (wm-size 12) :font font))))
-    (dolist (it (wm-menu-items menu) (max (round (* 108 *wm-scale*)) w))
-      (let ((pad (round (* (if (wm-submenu-p (wm-item-action it)) 46 28) *wm-scale*))))
-        (setf w (max w (+ pad (glass:text-width (car it) :size (wm-size 12) :font font))))))))
+(defun wm-items-width (items)
+  "How wide a menu of ITEMS must be."
+  (let ((w (%px 84)))
+    (dolist (it items w)
+      (setf w (max w (+ (%px (if (wm-submenu-p (wm-item-action it)) 48 28))
+                        (glass:text-width (wm-item-label it) :size (wm-size 12) :font (glass:default-font))))))))
 
-(defun wm-submenu-arrow (fb x y color)
-  (let* ((half (max 2 (round (* 4 *wm-scale*)))) (hgt (1+ (* 2 half))))
-    (dotimes (k (1+ half))
-      (glass:fb-vline fb (+ x k) (+ y k) (max 1 (- hgt (* 2 k))) color))))
+(defun wm-menu-width (menu)
+  (max (wm-items-width (wm-menu-items menu))
+       (+ (%px (if (wm-menu-pin menu) 62 28)) (glass:text-width (wm-menu-title menu) :size (wm-size 12) :font (glass:default-font t)))))
+
+(defun wm-draw-items (fb items hover y w &optional (x 0))
+  "ITEMS on FB from Y down, in a menu W wide whose left edge is at X: a ring round number HOVER."
+  (let* ((ih (menu-itemh)) (size (wm-size 12)) (font (glass:default-font)) (itemx (+ x (%px 14)))
+         (dy (- (+ (%px 13) (floor (- ih (%px 18)) 2)) (glass:text-ascent font size))))
+    (if (null items)
+        (glass:fb-text fb itemx (+ y dy) "(nothing)" :size size :color *wm-dim* :font font)
+        (loop for it in items for i from 0 for yy = (+ y (* i ih))
+              do (when (eql i hover)
+                   (if (glass:relief-p)
+                       (glass:fb-capsule fb (+ x (%px 6)) yy (- w (%px 12)) ih :down t :l (%px 1))
+                       (fb-capsule fb (+ x (%px 6)) yy (- w (%px 12)) ih :line (%px 1))))
+                 (glass:fb-text fb itemx (+ yy dy) (wm-item-label it) :size size :color *wm-ink* :font font)
+                 (when (wm-submenu-p (wm-item-action it))
+                   (wm-submenu-arrow fb (+ x (- w (%px 21))) (+ yy (floor (- ih (logior 1 (%px 9))) 2)) *wm-ink*
+                                     (if (and (eql i hover) (glass:relief-p)) (glass:look :well) *wm-paper*)))))))
 
 (defun wm-menu-render (menu)
-  "(Re)build MENU's framebuffer with the current hover highlight."
-  (let* ((n (length (wm-menu-items menu)))
-         (w (wm-menu-width menu))
-         (ih (menu-itemh)) (th (menu-titleh))
-         (size (wm-size 12))
-         (h (+ th (* (max n 1) ih)))
-         (fb (glass:make-framebuffer w h +menu-bg+))
-         (font (glass:default-font t))
-         (padx (round (* 8 *wm-scale*)))
-         (itemx (round (* 14 *wm-scale*))))
+  "(Re)build MENU's framebuffer with the current ring."
+  (let* ((n (max 1 (length (wm-menu-items menu))))
+         (w (wm-menu-width menu)) (th (menu-titleh)) (size (wm-size 12)) (font (glass:default-font t))
+         (h (+ th (* n (menu-itemh)) (%px +menu-foot-1x+)))
+         (left (%px (if (wm-menu-pin menu) 42 10)))
+         (fb (glass:make-framebuffer w h *wm-paper*)))
     (setf (wm-menu-scale menu) *wm-scale*)
-    (glass:fb-rect fb 0 0 w th +menu-title-bg+)
-    (glass:fb-text fb padx (max 0 (floor (- th size) 2)) (wm-menu-title menu)
-                   :size size :color glass:+black+ :font font)
-    (glass:fb-hline fb 0 (1- th) w (glass:rgb 120 120 120))
-    (if (zerop n)
-        (glass:fb-text fb itemx (+ th (max 0 (floor (- ih size) 2))) "(nothing)"
-                       :size size :color (glass:rgb 90 90 90) :font font)
-        (loop for it in (wm-menu-items menu) for i from 0
-              for yy = (+ th (* i ih))
-              for hot = (= i (wm-menu-hover menu))
-              for ink = (if hot glass:+white+ glass:+black+)
-              do (when hot (glass:fb-rect fb 1 yy (- w 2) ih +menu-hi+))
-                 (glass:fb-text fb itemx (+ yy (max 0 (floor (- ih size) 2))) (car it)
-                                :size size :color ink :font font)
-                 (when (wm-submenu-p (wm-item-action it))
-                   (wm-submenu-arrow fb (- w (round (* 13 *wm-scale*)))
-                                     (+ yy (floor (- ih (round (* 9 *wm-scale*))) 2)) ink))))
-    (glass:fb-frame fb 0 0 w h glass:+black+ (wm-border))
+    (glass:fb-frame fb 0 0 w h *wm-line* (%px (if (glass:relief-p) 1 2)))
+    (when (glass:relief-p)
+      (glass:fb-relief fb (%px 1) (%px 1) (- w (%px 2)) (- h (%px 2)) :l (%px 1))
+      (glass:fb-groove fb (%px 8) (- th (%px 7)) (- w (%px 16)) (%px 1)))
+    ;; the pushpin, lying beside its hole; and the title in the middle of what is left
+    (when (wm-menu-pin menu) (glass:olgl fb (%px 11) (%px 9) 19 size *wm-ink*))
+    (glass:fb-text fb (+ left (max 0 (floor (- w left (%px 10) (glass:text-width (wm-menu-title menu) :size size :font font)) 2)))
+                   (- (%px 20) (glass:text-ascent font size)) (wm-menu-title menu) :size size :color *wm-ink* :font font)
+    (wm-draw-items fb (wm-menu-items menu) (wm-menu-hover menu) th w)
     (setf (wm-menu-fb menu) fb)))
 
 (defun wm-menu-index (menu x y)
-  "For screen (X,Y): an item index, :TITLE over the title strip, or :OUTSIDE -- measured at the
-   density MENU was rendered at."
+  "For screen (X,Y): an item index, :PIN on the pushpin, :TITLE elsewhere over the menu, or :OUTSIDE -- measured at
+   the density MENU was rendered at."
   (let* ((*wm-scale* (wm-menu-scale menu))
          (mx (wm-menu-x menu)) (my (wm-menu-y menu)) (fb (wm-menu-fb menu)))
     (if (and (<= mx x (+ mx (glass:fb-width fb) -1)) (<= my y (+ my (glass:fb-height fb) -1)))
         (let ((yl (- y my)))
-          (if (< yl (menu-titleh)) :title
+          (if (< yl (menu-titleh))
+              (if (and (wm-menu-pin menu) (<= (%px 6) (- x mx) (%px 40))) :pin :title)
               (let ((i (floor (- yl (menu-titleh)) (menu-itemh))))
                 (if (< i (length (wm-menu-items menu))) i :title))))
         :outside)))
@@ -336,3 +402,23 @@
         (wm-menu-last-mask menu) mask
         (wm-menu-origin menu) (cons x y))
   menu)
+
+;;; ---- shadows ---------------------------------------------------------------------------------
+;;; In a look with relief a window, and a menu, darkens a strip of what it lies on, below it and to its right.  The
+;;; strip is outside its box: what it is drawn on is repainted a little larger where a box comes or goes (CAST-BOX).
+
+(defun shadow-size () "The shadow's (values RIGHT BELOW), or 0 and 0." (if (glass:relief-p) (values (%px 4) (%px 5)) (values 0 0)))
+
+(defun cast-box (box)
+  "BOX and the shadow of what fills it."
+  (if (and box (glass:relief-p))
+      (multiple-value-bind (r b) (shadow-size)
+        (destructuring-bind (x y w h) box (list x y (+ w r) (+ h b))))
+      box))
+
+(defun wm-shadow (fb x y w h &optional (dark 56))
+  "The shadow of a W x H box at (X,Y) on what FB shows, DARK of 256."
+  (when (glass:relief-p)
+    (multiple-value-bind (r b) (shadow-size)
+      (glass:fb-tint fb (+ x w) (+ y b) r (- h b) glass:+black+ dark)
+      (glass:fb-tint fb (+ x r) (+ y h) w b glass:+black+ dark))))

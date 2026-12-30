@@ -15,22 +15,54 @@
 (in-package #:glass.desk)
 
 (export '(clock-app notes-app paint-app media-app *media-root* *media-mixer* *standard-apps*
-          call-with-media-thread))
+          call-with-media-thread draw-dial))
 
-(defun clock-app (fb)
-  "Clock: the time, redrawn once a second, and the date under it."
-  (let ((last -1))
+(defun %desk-paper () (glass:look :paper))
+(setf *station-clock-bg* '%desk-paper)          ; what is around the railway's dial is the window's
+
+;; A DIAL WITH NO NUMBERS, for an app and for whoever wants a time shown: station-clock.lisp's bars and discs
+;; (integers, anti-aliased), in the desk's ink.  Lengths are 81sts of the radius, in 1/16 pixels.
+(defun draw-dial (fb hour minute)
+  "HOUR and MINUTE on a round dial in the middle of FB, an X8R8G8B8 framebuffer, all of which it fills."
+  (let* ((w (glass:fb-width fb)) (h (glass:fb-height fb)) (cx (* 8 w)) (cy (* 8 h)) (scratch (make-sc-scratch))
+         (rr (floor (* 64 (min w h)) 10)) (ink (glass:look :ink)))
+    (glass:fb-fill fb (glass:look :paper))
+    (labels ((of (k) (max 16 (floor (* rr k) 81)))
+             (bar (sn cs from to w-in w-out color) (%sc-bar fb cx cy sn cs from to w-in w-out color scratch))
+             (hand (num den len wide)
+               (multiple-value-bind (sn cs) (%sc-dir num den)
+                 (bar sn cs (- (of 14)) (- (of len) (of wide)) (of wide) (of wide) ink)
+                 (bar sn cs (- (of len) (of wide) 8) (of len) (of wide) 10 ink))))      ; its point
+      (dotimes (i 60)
+        (multiple-value-bind (sn cs) (%sc-dir i 60)
+          (if (zerop (mod i 5))
+              (bar sn cs (of 72) (of 81) (of 2) (of 2) ink)
+              (bar sn cs (of 77) (of 81) (of 1) (of 1) (glass:look :dim)))))
+      (hand (+ (* 60 (mod hour 12)) minute) 720 46 6)
+      (hand minute 60 68 4)
+      (%sc-disc fb cx cy (of 5) ink)
+      (%sc-disc fb cx cy (of 2) (glass:look :paper)))))
+
+(defun clock-app (out &key zone)
+  "Clock: the time on a round dial, drawn once a minute.  ZONE, hours west of Greenwich, or NIL for the Lisp's own.
+   (The railway's clock, with its white face and a second hand to watch, is STATION-CLOCK-APP.)"
+  (let ((shown nil))
     (values nil nil
             (lambda ()
-              (let ((now (get-universal-time)))
-                (when (/= now last)
-                  (setf last now)
-                  (multiple-value-bind (s m h) (decode-universal-time now)
-                    (glass:fb-fill fb #x10141a)
-                    (glass:fb-text fb 16 20 (format nil "~2,'0d:~2,'0d:~2,'0d" h m s)
-                                   :size 40 :color #xe6ebf2)
-                    (glass:fb-text fb 16 80 (multiple-value-bind (s m h d mo y) (decode-universal-time now) (declare (ignore s m h)) (format nil "~d-~2,'0d-~2,'0d" y mo d)) :size 13 :color #x8b949e))
-                  t))))))
+              (let* ((now (get-universal-time)) (minute (floor now 60)))
+                (unless (eql minute shown)
+                  (setf shown minute)
+                  (multiple-value-bind (s m h) (if zone (decode-universal-time now zone) (decode-universal-time now))
+                    (declare (ignore s))
+                    (let ((w (glass:fb-width out)) (ht (glass:fb-height out)))
+                      (if (eq (glass:fb-format out) :i420)
+                          (let ((fb (glass:make-framebuffer w ht 0 :xrgb)))
+                            (draw-dial fb h m) (glass:fb-xrgb-rect-i420 out fb 0 0 0 0 w ht))
+                          (draw-dial out h m)))
+                    (glass:fb-touch out))
+                  t)))
+            nil nil
+            (lambda (w h) (glass:fb-resize out w h (glass:look :paper)) (setf shown nil)))))
 
 (defun %keysym-char (ks)
   "The character an X11 KEYSYM types, or NIL."
@@ -64,15 +96,15 @@
       (nreverse rows))))
 
 (defun notes-app (fb)
-  "Somewhere to type, looking like the phone's own notes: 17-point text on white, the first line
-   a bold title, words wrapped whole, a thin gold caret.  The caret goes where you tap (and follows
+  "Somewhere to type, laid out like the phone's own notes: 17-point text, the first line
+   a bold title, words wrapped whole, a thin warm caret.  The caret goes where you tap (and follows
    a drag), typing and Backspace work at it, a hardware keyboard's arrows move it, and the view
    scrolls to keep it in sight."
   (let ((lines (vector "")) (cl 0) (cc 0) (top-row 0) (dirty t)
         (body (glass:default-font)) (bold (glass:default-font t))
         (size 17) (lh 23) (tsize 22) (tlh 30) (margin 16) (top 14)
-        (ink #x1c1c1e) (paper #xffffff) (caret #xe0a800)
         (layout nil))                     ; the visual rows, rebuilt when the text changes
+   (symbol-macrolet ((ink (glass:look :ink)) (paper (glass:look :well)) (caret (glass:look :warm)))
     (labels ((style (li) (if (zerop li) (values bold tsize tlh) (values body size lh)))
              (rows ()
                ;; #((line start text font size height) ...): every visual row in order; a line's
@@ -186,35 +218,40 @@
               (lambda () (when dirty (setf dirty nil) (redraw) t))
               nil nil
               (lambda (w h) (glass:fb-resize fb w h paper) (changed))   ; re-wrap at the new width
-              t))))                       ; it takes typing: focusing it brings up the keyboard
+              t)))))                       ; it takes typing: focusing it brings up the keyboard
 
 (defun paint-app (fb)
   "Paint: press and drag to draw; any key clears.  A stroke is joined from each pointer event to
    the next: a finger on a phone reports a few dozen points a second, and stamped alone they
-   were a trail of dots."
-  (let ((dirty t) (down nil) (lx nil) (ly nil))
-    (glass:fb-fill fb #xf4f1ea)
-    (flet ((dab (x y) (glass:fb-rect fb (- x 3) (- y 3) 6 6 #x1d3557)))
+   were a trail of dots.  The strokes are kept, so the picture is there again at another size, and in
+   another look."
+  (let ((dirty t) (down nil) (lx nil) (ly nil)
+        (strokes (make-array 64 :adjustable t :fill-pointer 0)))    ; (X0 Y0 X1 Y1) of each piece, as drawn
+    (labels ((dab (x y) (glass:fb-rect fb (- x 3) (- y 3) 6 6 (glass:look :ink)))
+             (piece (x0 y0 x y)
+               ;; the brush every 2 pixels along the segment from the last point
+               (let ((n (max 1 (ceiling (max (abs (- x x0)) (abs (- y y0))) 2))))
+                 (loop for i from 1 to n
+                       do (dab (+ x0 (round (* i (- x x0)) n)) (+ y0 (round (* i (- y y0)) n))))))
+             (redraw ()
+               (glass:fb-fill fb (glass:look :well))
+               (loop for s across strokes do (apply #'piece s))
+               (setf dirty t)))
+      (redraw)
       (values
        (lambda (pressed keysym)
          (declare (ignore keysym))
-         (when pressed (glass:fb-fill fb #xf4f1ea) (setf dirty t)))
+         (when pressed (setf (fill-pointer strokes) 0) (redraw)))
        (lambda (mask x y)
          (setf down (logtest mask 1))
          (if (not down)
              (setf lx nil ly nil)
-             (progn
-               (if lx
-                   ;; the brush every 2 pixels along the segment from the last point
-                   (let ((n (max 1 (ceiling (max (abs (- x lx)) (abs (- y ly))) 2))))
-                     (loop for i from 1 to n
-                           do (dab (+ lx (round (* i (- x lx)) n)) (+ ly (round (* i (- y ly)) n)))))
-                   (dab x y))
+             (let ((s (list (or lx x) (or ly y) x y)))
+               (vector-push-extend s strokes) (apply #'piece s)
                (setf lx x ly y dirty t))))
        (lambda () (prog1 dirty (setf dirty nil)))
        nil nil
-       ;; a new size is a new canvas: FB-RESIZE does not keep pixels, and neither does Paint
-       (lambda (w h) (glass:fb-resize fb w h #xf4f1ea) (setf dirty t))))))
+       (lambda (w h) (glass:fb-resize fb w h (glass:look :well)) (redraw))))))
 
 ;;; ---- Media, from warp --------------------------------------------------------------------------
 ;;;
@@ -264,8 +301,8 @@
         (make-win (and (find-package "WARP-MEDIA-GLASS")
                        (find-symbol "MAKE-MEDIA-WINDOW" "WARP-MEDIA-GLASS"))))
     (if (not (and make-lib make-win))
-        (progn (glass:fb-fill fb #x10141a)
-               (glass:fb-text fb 16 20 "Media needs warp-media-glass loaded." :size 14 :color #xe6ebf2)
+        (progn (glass:fb-fill fb (glass:look :paper))
+               (glass:fb-text fb 16 20 "Media needs warp-media-glass loaded." :size 14 :color (glass:look :ink))
                (values nil nil (let ((once t)) (lambda () (prog1 once (setf once nil))))))
         (let ((lib (or *media-library*
                        (setf *media-library* (funcall make-lib :root (or *media-root* "./")
@@ -280,7 +317,7 @@
           (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn consumer) (funcall make-win fb lib)
             (values on-key on-pointer dirty-p copy-p close-fn
                     (lambda (w h)
-                      (glass:fb-resize fb w h #x0c0e12)
+                      (glass:fb-resize fb w h) (glass:fb-fill fb (glass:look :paper))
                       (let ((resync (and (find-package "WARP") (find-symbol "RESYNC" "WARP"))))
                         (when (and resync consumer) (funcall resync consumer))))
                     nil nil nil
@@ -289,7 +326,7 @@
                       (lambda () (and pic consumer (ignore-errors (funcall pic consumer)) t)))))))))
 
 (defparameter *standard-apps*
-  '(("Clock" clock-app :width 260 :height 110)
+  '(("Clock" clock-app :width 260 :height 200)
     ("Notes" notes-app :width 420 :height 300)
     ("Paint" paint-app :width 320 :height 240)
     ("Media" media-app :width 480 :height 520))

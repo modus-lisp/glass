@@ -77,9 +77,9 @@ client. See [Build & test](#build--test).
 
 ## An OPEN LOOK desktop over VNC (no X)
 
-`:glass/wm` is a window manager glass draws itself: OPEN LOOK chrome (title bars,
-drag, raise, resize, close, a root menu), seats, and windows that are glass
-framebuffers, composited and served over RFB --
+`:glass/wm` is a window manager glass draws itself, looking as OpenWindows did in 1990:
+title bars you drag, resize corners, a window menu, a root menu whose pushpin keeps it
+open; in the dark or in black on white, as Look on the root menu says; seats; and windows that are glass framebuffers, composited and served over RFB --
 `(glass.wm:serve-wm 5900 :width 1024 :height 700)`, then point any VNC client at
 `localhost:5900`.  Its applications are glass windows: Clock, Notes, Paint, Media, a Lisp
 listener and a terminal, and Files (warren), Browser (loom), Podcasts (spool), Speak,
@@ -88,6 +88,12 @@ to web browsers at `http://localhost:6080/` (`:glass/web`: noVNC, vendored in
 glass-webrtc, over HTTP, and RFB over a WebSocket, from the same network thread).  modus's
 `scripts/glass-desk.lisp` (`modus.com desk`) starts it from a source tree with nothing else
 installed, and opens a browser on it.
+
+An application asks for its colours by what they are for -- `(glass:look :paper)`,
+`(glass:look :ink)` -- each time it draws, and gets the desk's, dark or light; `src/look.lisp`
+has the roles, and OPEN LOOK's buttons, fields, checks, sliders and scrollbars to draw with.
+When the look changes the window manager calls each resizable window's resize function with the
+size it has, so that it draws itself again.
 
 It replaced an earlier desktop built on McCLIM (`backend/`, `mcclim-glass`), removed on
 2026-11-25: McCLIM did not run where glass runs, and every application it offered has a
@@ -296,3 +302,7 @@ needs on its ASDF path and which rough edges still want hands.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+`src/openlook.lisp` holds bitmaps that are not ours: Sun's OPEN LOOK glyphs, under their own free
+licence — see [docs/openlook-fonts.md](docs/openlook-fonts.md).  The text is in the Go fonts
+(Bigelow & Holmes), which scribe carries with their licence.
