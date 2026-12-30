@@ -1396,9 +1396,10 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
             (destructuring-bind (x0 y0 cw0 ch0) rest
               (wm-resize wm s (+ cw0 (- x x0)) (+ ch0 (- y y0)))))
            (:corner                                ; one of the other three: the far edges stay
+            ;; X0 or Y0 NIL: an edge is pulled, not a corner; the width or the height stays
             (destructuring-bind (x0 y0 cw0 ch0 right bottom) rest
-              (wm-resize wm s (if right (- cw0 (- x x0)) (+ cw0 (- x x0)))
-                         (if bottom (min (- ch0 (- y y0)) (- bottom (wm-titleh) (wm-border))) (+ ch0 (- y y0)))
+              (wm-resize wm s (cond ((null x0) cw0) (right (- cw0 (- x x0))) (t (+ cw0 (- x x0))))
+                         (cond ((null y0) ch0) (bottom (min (- ch0 (- y y0)) (- bottom (wm-titleh) (wm-border)))) (t (+ ch0 (- y y0))))
                          :right right :bottom bottom))))
          (unless down (setf (wm-drag wm) nil))))
       ;; a content press holds the pointer until every button is up, wherever it goes
