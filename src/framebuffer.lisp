@@ -1096,3 +1096,22 @@ would not have to visit every call site in the tree."
                         (setq built drow)))))))))
       (fb-touch dst))
     dst))
+
+;;; ---- what a window keeps ------------------------------------------------------------------------
+;;; An application whose window should come back as it was, when the desk starts again, gives KEEP-WITH a
+;;; function, while its window is being opened (in its MAKE-FN), and begins from KEPT: what that function
+;;; answered the last time, or NIL.  It answers data that READ reads back: lists, strings, numbers, keywords.
+;;; glass.wm binds the two and asks (WM-WINDOWS-KEPT); anywhere else neither does anything.
+
+(defvar *kept* nil "While a window is opened: what its application kept, or NIL.")
+(defvar *keep-fn* nil "While a window is opened: set by KEEP-WITH.")
+
+(defun kept (&optional kind)
+  "What the application whose window is being opened kept, or NIL.  With KIND: only if it is a list that begins with
+   KIND, and then the rest of it."
+  (cond ((null kind) *kept*)
+        ((and (consp *kept*) (eq (first *kept*) kind)) (rest *kept*))))
+
+(defun keep-with (function)
+  "FUNCTION, of no arguments, answers what KEPT will say when this window is opened again."
+  (setf *keep-fn* function))

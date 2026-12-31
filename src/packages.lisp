@@ -23,6 +23,7 @@
    #:fb-text #:text-width #:load-font #:default-font #:other-font #:*text-hinting* #:text-hinting #:with-own-glyph-cache #:text-ascent
    #:bitmap-font #:make-bitmap-font #:bitmap-font-p #:olgl
    ;; the look (look.lisp): what colours are for, and OPEN LOOK's parts
+   #:kept #:keep-with #:*kept* #:*keep-fn*
    #:look #:look-series #:button-width #:use-look #:*look* #:*looks* #:relief-p #:fb-relief #:fb-plate #:fb-pane #:fb-groove #:fb-round #:fb-capsule #:fb-tri
    #:fb-button #:fb-choice #:fb-check #:fb-field #:fb-scrollbar #:+scrollbar-width+ #:fb-slider
    ;; server: (serve fb port &key on-key on-pointer on-resize name once wake)

@@ -100,7 +100,8 @@
    a bold title, words wrapped whole, a thin warm caret.  The caret goes where you tap (and follows
    a drag), typing and Backspace work at it, a hardware keyboard's arrows move it, and the view
    scrolls to keep it in sight."
-  (let ((lines (vector "")) (cl 0) (cc 0) (top-row 0) (dirty t)
+  (let ((lines (coerce (or (first (glass:kept :notes)) '("")) 'vector)) (cl (or (second (glass:kept :notes)) 0))
+        (cc (or (third (glass:kept :notes)) 0)) (top-row 0) (dirty t)
         (body (glass:default-font)) (bold (glass:default-font t))
         (size 17) (lh 23) (tsize 22) (tlh 30) (margin 16) (top 14)
         (layout nil))                     ; the visual rows, rebuilt when the text changes
@@ -211,6 +212,7 @@
                     (setf (aref lines cl) (concatenate 'string (subseq line 0 cc) (string ch) (subseq line cc)))
                     (incf cc))))
                (changed)))
+      (glass:keep-with (lambda () (list :notes (coerce lines 'list) cl cc)))
       (values (lambda (down ks) (when down (edit ks)))
               ;; a press puts the caret where it lands, and a drag carries it along
               (lambda (mask x y)
@@ -237,6 +239,9 @@
                (glass:fb-fill fb (glass:look :well))
                (loop for s across strokes do (apply #'piece s))
                (setf dirty t)))
+      (loop for (x0 y0 x1 y1) on (glass:kept :paint) by #'cddddr
+            when y1 do (vector-push-extend (list x0 y0 x1 y1) strokes))
+      (glass:keep-with (lambda () (cons :paint (loop for s across strokes append s))))
       (redraw)
       (values
        (lambda (pressed keysym)

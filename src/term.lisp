@@ -1315,6 +1315,15 @@
                                    collect (if (< 31 c #x110000) (code-char c) #\Space))
                              'string))))
 
+(defun terminal-scrollback (tm &optional (most 400))
+  "The last MOST rows as text, those scrolled off and then the screen's, as TERMINAL-TEXT has them."
+  (let* ((screen (terminal-text tm))
+         (n (min (terminal-hist-count tm) (max 0 (- most (length screen))))))
+    (append (loop for k from n downto 1
+                  collect (string-right-trim " " (map 'string (lambda (c) (let ((c (ch-code c))) (if (< 31 c #x110000) (code-char c) #\Space)))
+                                                      (car (hist-row tm k)))))
+            screen)))
+
 (defun pump (tm)
   "Poll the shell's output until it exits: TERMINAL-POLL on a thread of its own."
   (loop until (terminal-exited tm)

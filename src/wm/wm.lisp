@@ -125,7 +125,8 @@
   (pin nil)                             ; a menu kept open by its pushpin (WM-PIN-MENU), not an application's window
   (scale 1)                             ; DENSITY: screen pixels to one of its own -- the WM's density for an
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
-  (err-count 0))
+  (err-count 0)
+  (keep-fn nil))                        ; (lambda ()) -> what its application wants back the next time (GLASS:KEEP-WITH)
 
 (defstruct overlay
   (draw (lambda (fb) fb))               ; (lambda (fb)): draw on the screen, inside FB's clip
@@ -847,10 +848,11 @@
 
 ;;; ---- windows ---------------------------------------------------------------------------------
 
-(defun wm-open (wm label)
+(defun wm-open (wm label &key kept)
   "Open the application LABEL in a new window on top -- for EVERY seat, its z ticket being its
    own -- with the current seat's keys (only: a window appearing on my screen must not take the
-   keys from under you).  Placed for the current seat's screen.  Returns the window."
+   keys from under you).  Placed for the current seat's screen.  Returns the window.
+   KEPT: what such a window's application had kept (GLASS:KEPT)."
   (when-let (app (find label (wm-apps wm) :key #'first :test #'string=))
     (destructuring-bind (lbl make-fn w h &optional aware format) app
       (let* ((d (wm-density wm))
@@ -863,7 +865,8 @@
                                          (or format glass:*default-fb-format*)))
              (c (wm-cascade wm))
              (x (max (wm-border) (min (+ 40 c) (- sw w (wm-border)))))
-             (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border))))))
+             (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border)))))
+             (glass:*kept* kept) (glass:*keep-fn* nil))
         (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn drag-p
                               fullscreen-p detail-fn title-fn props-fn ask-fn)
             (let ((*density* (if aware d 1))) (funcall make-fn fb))
@@ -873,7 +876,7 @@
                                :dirty-p dirty-p :copy-p copy-p :close-fn close-fn
                                :resize-fn resize-fn :text-p (and text-p t)
                                :selection-fn selection-fn :drag-p drag-p :fullscreen-p fullscreen-p
-                               :scale scale :detail-fn detail-fn
+                               :scale scale :detail-fn detail-fn :keep-fn glass:*keep-fn*
                                :z (incf (wm-zclock wm)))))
             (push s (wm-surfaces wm))
             (%focus wm s)
@@ -1453,3 +1456,33 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
          (s (wm-focus wm)))
     (cond ((some (lambda (o) (and (overlay-key o) (funcall (overlay-key o) down keysym))) (wm-overlays wm)))
           ((and s (surf-on-key s)) (funcall (surf-on-key s) down keysym)))))
+
+;;; ---- the windows, kept -----------------------------------------------------------------------
+(defun wm-windows-kept (wm)
+  "The windows there are, from the bottom up, as data to print and give WM-WINDOWS-REOPEN another day: a plist each."
+  (let ((out '()))
+    (dolist (s (wm-surfaces wm) out)
+      (when (and (surf-label s) (not (surf-pin s)))
+        (push (append (list :app (surf-label s) :x (surf-x s) :y (surf-y s) :w (surf-cw s) :h (surf-ch s))
+                      (when (surf-saved-geom s) (list :was (surf-saved-geom s)))
+                      (let ((kept (and (surf-keep-fn s) (ignore-errors (funcall (surf-keep-fn s))))))
+                        (when kept (list :kept kept))))
+              out)))))
+
+(defun wm-windows-reopen (wm kept)
+  "Open KEPT's windows (WM-WINDOWS-KEPT) where they were, each with what it kept.  One whose application is not
+   here, or that fails, is left out.  Returns how many are open."
+  (let ((n 0) (b (wm-border)) (rack (rack-p wm)))
+    (dolist (e kept n)
+      (handler-case
+          (destructuring-bind (&key app x y w h was ((:kept app-kept)) &allow-other-keys) e
+            (when-let (s (wm-open wm app :kept app-kept))
+              (incf n)
+              (unless rack
+                (when (and (integerp w) (integerp h)) (wm-resize wm s w h))
+                ;; on this screen, whatever it was on: its title bar in reach
+                (seat-move wm s (max b (min x (- (screen-w wm) (min 80 (surf-cw s)))))
+                           (max (+ b (wm-titleh)) (min y (- (screen-h wm) 20))))
+                (when (and (surf-resize-fn s) (= 4 (length was)) (every #'integerp was))
+                  (setf (surf-saved-geom s) was)))))
+        (error (c) (when *wm-log* (format t "~&wm: ~a did not come back: ~a~%" (getf e :app) c)))))))
