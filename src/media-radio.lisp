@@ -31,7 +31,7 @@
 ;;;; putting its source on the mixer are quick and happen on the caller's thread.
 ;;;;
 ;;;; THE STATIONS FILE.  `Name | http://...` lines in stations.txt in Media's folder (*MEDIA-ROOT*),
-;;;; or the file GLASS_STATIONS names; `#` for comments.  http: only (the player has no TLS here);
+;;;; or the file GLASS_STATIONS names; `#` for comments.  http: and https: (spool opens either);
 ;;;; a missing or empty file is *DEFAULT-STATIONS*.  Read when a Media window opens.
 
 (in-package #:glass.desk)
@@ -75,11 +75,18 @@
         env
         (namestring (merge-pathnames "stations.txt" (%ra-dir-pathname dir))))))
 
+(defun %ra-scheme-end (url)
+  "Where the host starts in an http: or https: URL, or 0."
+  (or (loop for s in '("http://" "https://")
+            when (and (>= (length url) (length s)) (string-equal s url :end2 (length s)))
+              return (length s))
+      0))
+
 (defun media-stations (&optional (file (media-stations-file)))
   "The stations to show, ((NAME . URL) ...): `Name | http://...` lines of FILE, `#` comments.  A
    missing or unreadable file is the defaults, not an error -- the file is how you add a station,
-   not a requirement to have one.  Only http: URLs are taken; a line this player cannot play is
-   better absent than listed and failing."
+   not a requirement to have one.  Only http: and https: URLs are taken; a line this player cannot
+   play is better absent than listed and failing."
   (let ((rows '()))
     (ignore-errors
      (with-open-file (in file :external-format :utf-8 :if-does-not-exist nil)
@@ -91,14 +98,13 @@
                       (let ((name (string-trim '(#\Space #\Tab) (subseq l 0 bar)))
                             (url (string-trim '(#\Space #\Tab) (subseq l (1+ bar)))))
                         (when (and (plusp (length name))
-                                   (> (length url) 7)
-                                   (string-equal "http://" url :end2 7))
+                                   (> (length url) (%ra-scheme-end url) 0))
                           (push (cons name url) rows)))))))))
     (if rows (nreverse rows) *default-stations*)))
 
 (defun %ra-host (url)
-  "The host of an http URL, for the row's right-hand note."
-  (let* ((s (if (and (> (length url) 7) (string-equal "http://" url :end2 7)) (subseq url 7) url))
+  "The host of URL, for the row's right-hand note."
+  (let* ((s (subseq url (%ra-scheme-end url)))
          (end (or (position-if (lambda (c) (member c '(#\/ #\: #\?))) s) (length s)))
          (h (subseq s 0 end)))
     (if (and (> (length h) 4) (string-equal "www." h :end2 4)) (subseq h 4) h)))

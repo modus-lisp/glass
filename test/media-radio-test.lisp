@@ -104,15 +104,15 @@
 
 (defvar *url* (format nil "http://127.0.0.1:~d/live" *port*))
 (with-open-file (o (merge-pathnames "stations.txt" *dir*) :direction :output :if-exists :supersede)
-  (format o "# my stations~%Fixture FM | ~a~%~%  Second | http://127.0.0.1:1/none  ~%Secure | https://example.com/x~%no bar here http://x.example/~%| http://nameless.example/~%Third | http://www.third.example:8000/a~%Fourth | http://four.example/~%Fifth | http://five.example/~%Sixth | http://six.example/~%Seventh | http://seven.example/~%" *url*))
+  (format o "# my stations~%Fixture FM | ~a~%~%  Second | http://127.0.0.1:1/none  ~%Other | ftp://example.com/x~%no bar here http://x.example/~%| http://nameless.example/~%Third | http://www.third.example:8000/a~%Fourth | https://four.example/~%Fifth | http://five.example/~%Sixth | http://six.example/~%Seventh | http://seven.example/~%" *url*))
 
 ;;; ---- the stations file ------------------------------------------------------------------------------
 
 (let ((st (glass.desk:media-stations (glass.desk:media-stations-file *dir*))))
-  (check "stations.txt: 7 stations, in order, https/bar-less/nameless lines dropped"
+  (check "stations.txt: 7 stations, in order, https among them; ftp, bar-less and nameless lines dropped"
          (and (= 7 (length st)) (equal (car (first st)) "Fixture FM") (equal (cdr (first st)) *url*)
               (equal (second st) '("Second" . "http://127.0.0.1:1/none"))
-              (not (find "Secure" st :key #'car :test #'string=)))))
+              (equal (fourth st) (quote ("Fourth" . "https://four.example/"))) (not (find "Other" st :key (function car) :test (function string=))))))
 (check "no stations file: the defaults"
        (equal (glass.desk:media-stations (merge-pathnames "nope/stations.txt" *dir*)) glass.desk:*default-stations*))
 (sb-posix:setenv "GLASS_STATIONS" "/elsewhere/stations.txt" 1)
