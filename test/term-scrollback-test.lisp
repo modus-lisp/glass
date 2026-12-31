@@ -40,6 +40,9 @@
     ;; 12 lines and the cursor's empty line in 5 rows: lines 0..7 scrolled off
     (check "the rows that scrolled off are kept" (= (glass-term::terminal-hist-count tm) 8))
     (check "the live screen shows the last lines" (equal (first (screen tm)) "line 8"))
+    (check "TERMINAL-SCROLLBACK: those kept, then the screen's, oldest first"
+           (equal (append (loop for i below 12 collect (format nil "line ~d" i)) '("")) (glass-term::terminal-scrollback tm)))
+    (check "and no more than it is asked for" (equal '("line 7" "line 8") (subseq (glass-term::terminal-scrollback tm 6) 0 2)))
     (key #xffe1) (key #xff55)                         ; Shift down, PgUp
     (check "Shift+PgUp goes back a page (rows - 1)" (= (glass-term::terminal-view tm) 4))
     (check "and shows the older rows" (equal (first (screen tm)) "line 4"))
