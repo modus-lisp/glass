@@ -205,7 +205,7 @@
   (surfaces '())        ; the session's windows by their OWN z, topmost first (the home seat's stack)
   (apps '())            ; ((label make-fn w h) ...), in menu order
   (actions '())         ; ((label . thunk) ...): root-menu entries that open no window
-  (cascade 0)
+  (cascade 0)           ; the next step of *WM-CASCADE*
   (zclock 0)            ; the one monotonic z counter: every seat's tickets come from it
   home                  ; the home seat
   (seats '())           ; every seat, the home seat first
@@ -219,7 +219,8 @@
   (rack-want nil)       ; the empty slot the root menu was opened on: where its app goes
   (obscured 0)          ; pixels at the bottom of the screen hidden by the host's keyboard (WM-SET-OBSCURED)
   (fullscreen nil)      ; the host shows the desk over its whole screen for a unit that asked (rack.lisp)
-  (density 1))          ; screen pixels to a POINT (a phone's 3): see WM-SET-DENSITY
+  (density 1)           ; screen pixels to a POINT (a phone's 3): see WM-SET-DENSITY
+  (places '()))         ; where the hand last left each application's window (WM-REMEMBER), the latest first
 
 (defun make-wm (fb)
   "A window manager drawing into FB, the home seat's screen."
@@ -846,30 +847,112 @@
         (setf (wm-keyboard-up wm) want)
         (ignore-errors (funcall (wm-keyboard-fn wm) want))))))
 
+;;; ---- where a new window goes -----------------------------------------------------------------
+;;;
+;;; Where the hand last left a window of its application, at that size (WM-REMEMBER); else where it covers least of
+;;; what is open, and of such places the nearest to the middle of the screen.
+
+(defvar *wm-cascade* nil
+  "T: a new window goes 28 pixels below and to the right of the last, whatever is there: places a test can name.")
+(defparameter *wm-places-max* 60 "So many applications have their last place remembered.")
+
+(defun wm-remember (wm s)
+  "A hand has put S where it is, or given it its size: the next window of its application opens there.  Only an
+   application of the menu's: one window's label may be another's that has nothing to do with it (a dialog)."
+  (let ((label (surf-label s)))
+    (when (and label (not (rack-p wm)) (not (surf-pin s)) (find label (wm-apps wm) :key #'first :test #'equal))
+      (let ((p (append (list :app label :d (wm-density wm) :x (sx s) :y (sy s))
+                       (when (surf-resize-fn s) (list :w (surf-cw s) :h (surf-ch s)))
+                       (when (surf-saved-geom s) (list :was (surf-saved-geom s)))))
+            (rest (remove label (wm-places wm) :key (lambda (e) (getf e :app)) :test #'equal)))
+        (when (>= (length rest) *wm-places-max*) (setf rest (subseq rest 0 (1- *wm-places-max*))))
+        (setf (wm-places wm) (cons p rest))))))
+
+(defun wm-set-places (wm places)
+  "WM-PLACES of another day, printed and read again.  What is no place is left out."
+  (setf (wm-places wm)
+        (and (ignore-errors (list-length places))
+             (remove-if-not (lambda (e) (and (consp e) (ignore-errors (evenp (list-length e))) (stringp (getf e :app)))) places))))
+
+(defun %place-of (wm label)
+  "(X Y W H WAS) of LABEL's last place, in this screen's pixels, W and H NIL where the application has its own
+   size; NIL when it has none, or is not one."
+  (let ((e (find label (wm-places wm) :key (lambda (e) (getf e :app)) :test #'equal)) (d (wm-density wm)))
+    (when e
+      (destructuring-bind (&key x y w h was ((:d was-d) 1) &allow-other-keys) e
+        (flet ((px (v) (if (= was-d d) v (round (* v d) was-d))))
+          (when (and (integerp x) (integerp y) (realp was-d) (plusp was-d))
+            (list (px x) (px y) (and (integerp w) (px w)) (and (integerp h) (px h))
+                  (and (= 4 (length was)) (every #'integerp was) (mapcar #'px was)))))))))
+
+(defun %fit-place (wm x y w h)
+  "(values X Y): the whole of a window with W x H of content on the screen, or as much as there is room for."
+  (let ((b (wm-border)))
+    (values (max b (min x (- (screen-w wm) w b))) (max (+ (wm-titleh) b) (min y (- (screen-h wm) h b))))))
+
+(defun %free-place (wm w h)
+  "(values X Y): the place for W x H of content that covers least of the windows there are, a title bar counting
+   for more than what is below it, and none hidden altogether if that can be; of equal ones the nearest to the
+   middle, a little above it."
+  (let* ((b (wm-border)) (th (wm-titleh)) (gap (round (* 12 *wm-scale*)))
+         (ow (+ w (* 2 b))) (oh (+ h th (* 2 b)))                 ; the window, with its frame
+         (rx (max 0 (- (screen-w wm) ow))) (by (max 0 (- (screen-h wm) oh)))
+         (mx (floor rx 2)) (my (floor (* 2 by) 5))
+         (others (mapcar #'window-box (wm-surfaces wm)))
+         (xs (list mx (min gap rx) (max 0 (- rx gap)))) (ys (list my (min gap by) (max 0 (- by gap))))
+         (best nil) (bx mx) (byy my))
+    (loop for (x y ww hh) in others for step = (+ th b gap)
+          do (dolist (c (list (+ x ww gap) (- x gap ow) (+ x step) x)) (when (<= 0 c rx) (pushnew c xs)))
+             (dolist (c (list (+ y hh gap) (- y gap oh) (+ y step) y)) (when (<= 0 c by) (pushnew c ys))))
+    (dolist (x xs)
+      (dolist (y ys)
+        (let ((cost (* 20 (+ (abs (- x mx)) (abs (- y my))))) (hit nil))
+          (loop for (ox oy ww hh) in others
+                for iw = (- (min (+ x ow) (+ ox ww)) (max x ox)) for ih = (- (min (+ y oh) (+ oy hh)) (max y oy))
+                when (and (plusp iw) (plusp ih))
+                  do (setq hit t)
+                     (incf cost (* iw ih))
+                     (let ((it (- (min (+ y oh) (+ oy th b)) (max y oy))))      ; of its title bar
+                       (when (plusp it) (incf cost (* 8 iw it))))
+                     (when (>= (* 10 iw ih) (* 9 ww hh)) (incf cost 1000000)))      ; nothing of it would be left to see
+          (when hit (incf cost 60000))
+          (when (or (null best) (< cost best)) (setq best cost bx x byy y)))))
+    (values (+ bx b) (+ byy th b))))
+
 ;;; ---- windows ---------------------------------------------------------------------------------
 
-(defun wm-open (wm label &key kept)
+(defun wm-open (wm label &key kept at)
   "Open the application LABEL in a new window on top -- for EVERY seat, its z ticket being its
    own -- with the current seat's keys (only: a window appearing on my screen must not take the
-   keys from under you).  Placed for the current seat's screen.  Returns the window.
+   keys from under you).  Placed for the current seat's screen, where a hand last left such a window
+   (WM-PLACES), else at AT, (X Y) of its content in pixels, else where it covers least.  Returns the window.
    KEPT: what such a window's application had kept (GLASS:KEPT)."
   (when-let (app (find label (wm-apps wm) :key #'first :test #'string=))
     (destructuring-bind (lbl make-fn w h &optional aware format) app
       (let* ((d (wm-density wm))
              (scale (if aware 1 d))           ; screen pixels to one of the app's
              (sw (screen-w wm)) (sh (screen-h wm))
+             (place (and (not (rack-p wm)) (%place-of wm label)))
              ;; W and H were points: the window on the screen is that times the density
-             (w (max 32 (min (* w d) (- sw (* 2 (wm-border))))))
-             (h (max 32 (min (* h d) (- sh (wm-titleh) (* 2 (wm-border))))))
+             (w (max 32 (min (or (third place) (* w d)) (- sw (* 2 (wm-border))))))
+             (h (max 32 (min (or (fourth place) (* h d)) (- sh (wm-titleh) (* 2 (wm-border))))))
              (fb (glass:make-framebuffer (max 1 (floor w scale)) (max 1 (floor h scale)) glass:+white+
                                          (or format glass:*default-fb-format*)))
-             (c (wm-cascade wm))
-             (x (max (wm-border) (min (+ 40 c) (- sw w (wm-border)))))
-             (y (max (+ (wm-titleh) (wm-border)) (min (+ 40 c (wm-titleh)) (- sh h (wm-border)))))
+             (c (wm-cascade wm)) x y
              (glass:*kept* kept) (glass:*keep-fn* nil))
         (multiple-value-bind (on-key on-pointer dirty-p copy-p close-fn resize-fn text-p selection-fn drag-p
                               fullscreen-p detail-fn title-fn props-fn ask-fn)
             (let ((*density* (if aware d 1))) (funcall make-fn fb))
+          ;; one of its windows is there already: beside it, at that size
+          (when (and place (some (lambda (o) (and (equal label (surf-label o)) (< (abs (- (sx o) (first place))) (wm-titleh))
+                                                  (< (abs (- (sy o) (second place))) (wm-titleh))))
+                                 (wm-surfaces wm)))
+            (setf (first place) nil))
+          (multiple-value-setq (x y)
+            (cond ((first place) (%fit-place wm (first place) (second place) w h))
+                  ((and at (null place)) (%fit-place wm (first at) (second at) w h))
+                  ((or *wm-cascade* (rack-p wm)) (%fit-place wm (+ 40 c) (+ 40 c (wm-titleh)) w h))
+                  (t (%free-place wm w h))))
           (setf (wm-cascade wm) (mod (+ c 28) 200))
           (let ((s (%make-surf :fb fb :x x :y y :title (or (and title-fn (ignore-errors (funcall title-fn))) lbl)
                                :label lbl :title-fn title-fn :props-fn props-fn :ask-fn ask-fn :on-key on-key :on-pointer on-pointer
@@ -878,6 +961,7 @@
                                :selection-fn selection-fn :drag-p drag-p :fullscreen-p fullscreen-p
                                :scale scale :detail-fn detail-fn :keep-fn glass:*keep-fn*
                                :z (incf (wm-zclock wm)))))
+            (when (and resize-fn (first place)) (setf (surf-saved-geom s) (fifth place)))
             (push s (wm-surfaces wm))
             (%focus wm s)
             (if (rack-p wm)
@@ -955,6 +1039,7 @@
               (ignore-errors (surf-resize s (- (screen-w wm) (* 2 (wm-border)))
                                       (- (screen-h wm) (wm-titleh) (* 2 (wm-border))))))))
       (forget-copy-bases wm s)
+      (wm-remember wm s)
       (wm-composite wm (box-union (list old (window-box s)))))))
 
 (defparameter *screen-min* 240 "The smallest screen side a client may ask for, in pixels.")
@@ -1385,7 +1470,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
       ((and (rack-p wm) (logtest pressed 5)) (rack-begin-press wm nil mask x y))
       ;; a move or resize in flight
       ((wm-drag wm)
-       (destructuring-bind (s mode &rest rest) (wm-drag wm)
+       (destructuring-bind (s mode &rest rest &aux (x1 (sx s)) (y1 (sy s)) (w1 (surf-cw s)) (h1 (surf-ch s))) (wm-drag wm)
          (ecase mode
            (:move
             (destructuring-bind (dx dy) rest
@@ -1404,6 +1489,7 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
               (wm-resize wm s (cond ((null x0) cw0) (right (- cw0 (- x x0))) (t (+ cw0 (- x x0))))
                          (cond ((null y0) ch0) (bottom (min (- ch0 (- y y0)) (- bottom (wm-titleh) (wm-border)))) (t (+ ch0 (- y y0))))
                          :right right :bottom bottom))))
+         (unless (and (= x1 (sx s)) (= y1 (sy s)) (= w1 (surf-cw s)) (= h1 (surf-ch s))) (wm-remember wm s))
          (unless down (setf (wm-drag wm) nil))))
       ;; a content press holds the pointer until every button is up, wherever it goes
       ((wm-grab wm)
@@ -1483,6 +1569,5 @@ in its seat's clipboard -- the home seat's is the session's -- rfb.lisp READ-CLI
                 ;; on this screen, whatever it was on: its title bar in reach
                 (seat-move wm s (max b (min x (- (screen-w wm) (min 80 (surf-cw s)))))
                            (max (+ b (wm-titleh)) (min y (- (screen-h wm) 20))))
-                (when (and (surf-resize-fn s) (= 4 (length was)) (every #'integerp was))
-                  (setf (surf-saved-geom s) was)))))
+                (setf (surf-saved-geom s) (and (surf-resize-fn s) (= 4 (length was)) (every #'integerp was) was)))))
         (error (c) (when *wm-log* (format t "~&wm: ~a did not come back: ~a~%" (getf e :app) c)))))))

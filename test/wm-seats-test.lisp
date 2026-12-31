@@ -21,6 +21,7 @@
 (setf glass.wm:*wm-title-buttons* t)          ; the close box at the mouse's size too
 
 (defvar *fails* 0)
+(setf glass.wm:*wm-cascade* t)                 ; places these checks can name
 (defun check (name ok &optional detail)
   (format t "~&SEATS ~:[FAIL~;ok  ~] ~a~@[   ~a~]~%" ok name detail)
   (unless ok (incf *fails*)))

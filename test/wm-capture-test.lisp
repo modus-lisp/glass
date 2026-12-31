@@ -15,6 +15,7 @@
 (in-package #:glass-capture-test)
 
 (defvar *fails* 0)
+(setf glass.wm:*wm-cascade* t)                 ; places these checks can name
 (defvar *checks* 0)
 (defun check (name ok &optional more)
   (incf *checks*)
