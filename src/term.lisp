@@ -161,7 +161,10 @@
 (defun (setf tcolor) (v tm x y) (setf (aref (terminal-colors tm) (tidx tm x y)) v))
 (defun copy-cell (tm dx dy sx sy)               ; copy one cell (both arrays)
   (setf (tchar tm dx dy) (tchar tm sx sy) (tcolor tm dx dy) (tcolor tm sx sy)))
-(defun blank-at (tm x y) (setf (tchar tm x y) *blank-char* (tcolor tm x y) *blank-color*))
+(defun blank-color (tm)
+  "What is erased has the background chosen last, as xterm's: programs colour the rest of a line so."
+  (let ((bg (terminal-bg tm))) (if (eql bg +def-bg+) *blank-color* (mkcolor (resolve-fg +def-fg+ nil) (resolve-bg bg)))))
+(defun blank-at (tm x y) (setf (tchar tm x y) *blank-char* (tcolor tm x y) (blank-color tm)))
 
 (defun make-grid (cols rows)                    ; -> (values chars colors), blank
   (values (make-array (* cols rows) :element-type '(unsigned-byte 32) :initial-element *blank-char*)
@@ -173,7 +176,7 @@
   (replace (terminal-colors tm) (terminal-colors tm) :start1 d1 :end1 e1 :start2 s2))
 (defun grid-blank (tm start end)
   (fill (terminal-chars tm) *blank-char* :start start :end end)
-  (fill (terminal-colors tm) *blank-color* :start start :end end))
+  (fill (terminal-colors tm) (blank-color tm) :start start :end end))
 
 ;;; ---- ANSI / VT parser -------------------------------------------------------
 
@@ -685,7 +688,7 @@
 (defparameter *quadrants* #(4 8 1 13 9 7 11 2 6 14) "U+2596 on: 1 the upper left, 2 the upper right, 4 and 8 below them.")
 
 (defun cell-glyph (code cw ch)
-  "The :SYM glyph of a line or block character, CW x CH, or NIL for any other."
+  "The :SYM glyph of a line, block or braille character, CW x CH, or NIL for any other."
   (let ((cov nil) (line (max 1 (round ch 16))))
     (labels ((fill-in (x0 y0 x1 y1 &optional (v 4096))
                (unless cov (setf cov (make-array (* cw ch) :initial-element 0)))
@@ -693,6 +696,12 @@
                      do (loop for x from (max 0 x0) below (min cw x1) do (setf (aref cov (+ x (* y cw))) v))))
              (part (n of size) (round (* n size) of)))
       (cond
+        ((<= #x2800 code #x28ff)                           ; braille: two columns of four dots, which programs draw graphs with
+         (let ((d (max 1 (min (floor cw 4) (floor ch 8)))))
+           (unless cov (setf cov (make-array (* cw ch) :initial-element 0)))
+           (loop for (bit col row) in '((1 0 0) (2 0 1) (4 0 2) (8 1 0) (16 1 1) (32 1 2) (64 0 3) (128 1 3))
+                 when (logtest bit code)
+                   do (let ((x (floor (- (* (+ 1 (* 2 col)) cw) (* 2 d)) 4)) (y (floor (- (* (+ 1 (* 2 row)) ch) (* 4 d)) 8))) (fill-in x y (+ x d) (+ y d))))))
         ((<= #x2581 code #x2588) (fill-in 0 (- ch (part (- code #x2580) 8 ch)) cw ch))
         ((<= #x2589 code #x258f) (fill-in 0 0 (max 1 (part (- #x2590 code) 8 cw)) ch))
         ((<= #x2591 code #x2593) (fill-in 0 0 cw ch (* 1024 (- code #x2590))))
@@ -727,7 +736,8 @@
 (defparameter *stand-ins*
   '((#x276f . #x203a) (#x276e . #x2039) (#x2714 . #x221a) (#x2713 . #x221a) (#x2717 . #xd7) (#x2718 . #xd7) (#x2715 . #xd7) (#x2716 . #xd7)
     (#x23fa . #x25cf) (#x2b24 . #x25cf) (#x2722 . 42) (#x2733 . 42) (#x2736 . 42) (#x273b . 42) (#x273d . 42) (#x2731 . 42)
-    (#x25b6 . #x25ba) (#x23f5 . #x25ba) (#x25c0 . #x25c4) (#x23f4 . #x25c4) (#x23f8 . #x2551) (#x21b5 . #x2190) (#x23ce . #x2190)
+    (#x25b6 . #x25ba) (#x23f5 . #x25ba) (#x25c0 . #x25c4) (#x23f4 . #x25c4) (#x23f8 . #x2551) (#x25b3 . #x25b2) (#x25b4 . #x25b2) (#x25b5 . #x25b2) (#x25bd . #x25bc) (#x25be . #x25bc) (#x25bf . #x25bc)
+    (#x25b7 . #x25ba) (#x25b8 . #x25ba) (#x25b9 . #x25ba) (#x25c1 . #x25c4) (#x25c2 . #x25c4) (#x25c3 . #x25c4) (#x21b5 . #x2190) (#x23ce . #x2190)
     (#x2610 . #x25a1) (#x25fb . #x25a1) (#x2611 . #x25a0) (#x2612 . #x25a0) (#x25fc . #x25a0) (#x2298 . #xf8) (#x26a0 . 33) (#x2139 . 105))
   "What a character no font at hand has is drawn as: a mark that means the same.")
 
@@ -739,7 +749,7 @@
         (primary (terminal-font tm)) (ppem (terminal-ppem tm))
         (ef (terminal-emoji-font tm)) (nerd (terminal-nerd-font tm)))
     (cond
-      ((and (or (<= #x2500 code #x259f) (= code #x23bf)) (cell-glyph code (terminal-cell-w tm) (terminal-cell-h tm))))
+      ((and (or (<= #x2500 code #x259f) (<= #x2800 code #x28ff) (= code #x23bf)) (cell-glyph code (terminal-cell-w tm) (terminal-cell-h tm))))
       ((%font-covers-p primary code)
        (%mono-entry (multiple-value-list
                      (scribe:rasterize-glyph primary (scribe:font-glyph-index primary code) ppem))))

@@ -41,7 +41,20 @@
     (check "and settles: nothing to draw once drawn" (not (glass-term::terminal-take-dirty tm)))
     (feed (format nil "~c[4;5H" (code-char 27)))
     (glass-term::render tm)
-    (check "a cursor move alone is drawn" (glass-term::terminal-take-dirty tm))))
+    (check "a cursor move alone is drawn" (glass-term::terminal-take-dirty tm))
+    ;; xterm's "bce": the rest of a line, and of a screen, in the background chosen last
+    (flet ((bg (x y) (glass-term::color-bg (glass-term::tcolor tm x y))))
+      (let ((plain (bg 0 0)) (green (glass-term::pal 2)))
+        (feed (format nil "~c[2J~c[1;1H~c[42mhead~c[K~c[m~c[3;1H~c[K" #1=(code-char 27) #1# #1# #1# #1# #1# #1#))
+        (check "a line erased after a background was chosen has it to its end" (and (= green (bg 0 0) (bg 29 0)) (= plain (bg 0 1) (bg 29 2))))
+        (feed (format nil "~c[7m~c[2;1H~c[K~c[m" #1# #1# #1# #1#))
+        (check "reverse video does not count" (= plain (bg 5 1)))))
+    (let ((w (glass-term::terminal-cell-w tm)) (h (glass-term::terminal-cell-h tm)))
+      (flet ((cover (code) (let ((g (glass-term::cell-glyph code w h))) (and g (count-if #'plusp (second g))))))
+        (check "braille is drawn: no dot, one, all eight, none of them touching" (and (eql 0 (cover #x2800)) (plusp (cover #x2801)) (= (* 8 (cover #x2801)) (cover #x28ff))))))
+    (check "a triangle that the font has not is drawn as one it has"
+           (let ((a (glass-term::render-glyph tm #x25bd)) (b (glass-term::render-glyph tm #x25bc)))
+             (or (glass-term::%font-covers-p (glass-term::terminal-font tm) #x25bd) (equalp a b))))))
 
 (format t "~&TERM-RENDER ~:[FAIL (~d)~;PASS~]~%" (zerop *fails*) *fails*)
 (uiop:quit (if (zerop *fails*) 0 1))
