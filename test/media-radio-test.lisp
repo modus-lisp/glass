@@ -6,6 +6,7 @@
 ;;;; No network and no sound device: the "station" is an Icecast-shaped server on 127.0.0.1 in this
 ;;;; process, sending an MP3 with ICY metadata; the mixer is a clockless one ticked here.  Set
 ;;;; MEDIA_PNG_DIR to also write the window as PNGs (480x520 and 400x700).
+;;;; MEDIA_TEST_MP3 names the MP3 it sends, any few seconds of one (default ~/Music/tone-sweep-440-880.mp3).
 
 (load (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))
 (push (make-pathname :name nil :type nil
@@ -43,7 +44,8 @@
 (defvar *dir* (format nil "~a/glass-media-radio-~d/" (string-right-trim "/" (or (sb-ext:posix-getenv "TMPDIR") "/tmp"))
                       (sb-posix:getpid)))
 (ensure-directories-exist *dir*)
-(defvar *mp3* (merge-pathnames "Music/tone-sweep-440-880.mp3" (user-homedir-pathname)))
+(defvar *mp3* (or (sb-ext:posix-getenv "MEDIA_TEST_MP3")
+                  (merge-pathnames "Music/tone-sweep-440-880.mp3" (user-homedir-pathname))))
 (defvar *mp3-bytes*
   (with-open-file (s *mp3* :element-type '(unsigned-byte 8))
     (let ((b (make-array (file-length s) :element-type '(unsigned-byte 8)))) (read-sequence b s) b)))
