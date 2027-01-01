@@ -177,7 +177,7 @@
    (menu      :initform nil :accessor seat-menu)        ; the open menu tree's root
    (overlays  :initform '() :accessor seat-overlays)    ; what lies over everything, the last put on first (OVERLAY)
    ;; its composite
-   (pending   :initform :full :accessor seat-pending)   ; NIL, :FULL or (x y w h); first, everything
+   (pending   :initform :full :accessor seat-pending)   ; NIL, :FULL, (x y w h) or a list of those, none over another; first, everything
    (frame-copy :initform nil :accessor seat-frame-copy) ; a scroll CopyRect found while painting
    ;; surf -> SEAT-VIEW, and surf -> its content box as THIS screen last held it whole.  NIL until
    ;; the first entry, and never anything but NIL on the home seat.
@@ -505,13 +505,27 @@
 
 ;;; ---- what other seats see of a change to a window's own slots ---------------------------------
 
+;;; WHAT IS REPAINTED is a few boxes and not the one around them: a clock in one corner and a game in the other were the
+;;; whole screen, sixty times a second.  No two of them overlap, so each pixel is drawn once, and a window's scroll, which
+;;; every composite of a tick may use (TAKE-COPY-HINT), is used by one of them.
+
+(defparameter *pending-most* 16 "More boxes than these become the one around them.")
+(defun pending-boxes (p) "The boxes of P, a seat's pending damage but not :FULL." (if (and p (integerp (first p))) (list p) p))
+(defun pending-add (p box)
+  "P with BOX (NIL: all of the screen) too."
+  (cond ((or (eq p :full) (null box)) :full)
+        ((null p) box)
+        (t (let ((rest (pending-boxes p)))
+             (loop (let ((over (remove-if-not (lambda (b) (boxes-overlap-p b box)) rest)))
+                     (when (null over) (return))
+                     (setf box (box-union (cons box over)) rest (set-difference rest over :test #'eq))))
+             (if (>= (length rest) *pending-most*) (box-union (cons box rest)) (cons box rest))))))
+
 (defun seat-damage (seat box)
   "Add BOX (SEAT's screen coordinates; NIL = all of it) to what SEAT's next composite repaints.
    A seat nobody watches collects nothing: it is repainted whole when it comes into view."
   (when (composited-p seat)
-    (let ((p (seat-pending seat)))
-      (setf (seat-pending seat) (cond ((eq p :full) :full) ((null box) :full) ((null p) box)
-                                      (t (box-union (list p box))))))))
+    (setf (seat-pending seat) (pending-add (seat-pending seat) box))))
 
 (defun seat-window-box (seat s) (let ((*seat* seat)) (window-box s)))
 
@@ -744,13 +758,28 @@
 
 (defun damage (wm box)
   "Add BOX to what the current seat's next tick repaints."
-  (let ((p (wm-pending wm)))
-    (setf (wm-pending wm) (cond ((eq p :full) :full) ((null box) :full) (t (box-union (list p box)))))))
+  (setf (wm-pending wm) (pending-add (wm-pending wm) box)))
+
+(defun visible-parts (wm s box)
+  "What the current seat sees of BOX, a part of window S: boxes, none over another.  A window paints its whole
+   decorated rectangle, so what lies under one is not drawn again only because it changed.  All of BOX where that is
+   not known (the rack) or the platform wants to be told (a video plane), or for very many windows."
+  (if (or (rack-p wm) (glass:fb-video (surf-fb s)))
+      (list box)
+      (let ((parts (list box)))
+        (dolist (w (stack wm) parts)
+          (when (or (eq w s) (null parts)) (return parts))
+          (let ((b (window-box w))) (setf parts (mapcan (lambda (p) (box-difference p b)) parts)))
+          (when (> (length parts) *pending-most*) (return (list box)))))))
+
+(defun damage-seen (wm seat s box)
+  "S changed in BOX, which is in SEAT's screen coordinates: damage what SEAT sees of it."
+  (let ((*seat* seat)) (dolist (b (visible-parts wm s box)) (seat-damage seat b))))
 
 (defun damage-content (wm s)
   "S repainted itself: CONTENT damage, the session's -- every watched seat, where it draws S."
   (dolist (seat (wm-seats wm))
-    (when (composited-p seat) (seat-damage seat (seat-window-box seat s)))))
+    (when (composited-p seat) (damage-seen wm seat s (seat-window-box seat s)))))
 
 (defun damage-content-part (wm s box)
   "S repainted BOX (X Y W H, its own pixels) and nothing else: damage that on every watched seat."
@@ -761,7 +790,7 @@
           (let ((b (box-intersect (list (+ (sx s) (floor (* x k))) (+ (sy s) (floor (* y k)))
                                         (ceiling (* w k)) (ceiling (* h k)))
                                   (window-box s))))
-            (when b (seat-damage seat b))))))))
+            (when b (damage-seen wm seat s b))))))))
 
 (defun wm-tick (wm)
   "Poll every window once and repaint what changed on every seat that is watched.  Returns T if
@@ -781,7 +810,7 @@
       (let ((p (seat-pending seat)))
         (when (and p (composited-p seat))
           (setf (seat-pending seat) nil painted t)
-          (let ((*seat* seat)) (%composite wm (unless (eq p :full) p))))
+          (let ((*seat* seat)) (if (eq p :full) (%composite wm) (dolist (b (pending-boxes p)) (%composite wm b)))))
         ;; an overlay's own changes, box by box: they are thin and far apart
         (dolist (o (seat-overlays seat))
           (let ((boxes (shiftf (overlay-stale o) '())))
@@ -1191,7 +1220,7 @@
   (let* ((fb (wm-fb wm)) (p (wm-pending wm))
          (copy (and *wm-move-copyrect* (not (rack-p wm))
                     (= (third old) (third new)) (= (fourth old) (fourth new))
-                    (not (eq p :full)) (not (and p (boxes-overlap-p p old)))
+                    (not (eq p :full)) (notany (lambda (b) (boxes-overlap-p b old)) (pending-boxes p))
                     (not (obstructed-p wm s (list old new)))
                     (clip-copy (list (first old) (second old) (first new) (second new)
                                      (third old) (fourth old))
