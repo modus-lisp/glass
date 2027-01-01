@@ -411,13 +411,47 @@ would not have to visit every call site in the tree."
                (fb-touch fb))))
   color)
 
+;;; A NARROW RUN BY HAND: on Modus FILL and REPLACE check their arguments for longer than a few pixels take to store
+;;; (2-4 us a call on a PowerBook G4, 50 ns a pixel), and the edges of a window are tall and a pixel or two wide.
+(defconstant +narrow+ 24 "Rows of at most so many pixels are stored by a loop, not by FILL or REPLACE.")
+
+(defun %narrow-rect (p stride x0 y0 x1 y1 v)
+  "Columns X0 to X1, rows Y0 to Y1 (exclusive, already clipped) of the 32-bit pixels P, rows STRIDE apart: all V."
+  (declare (type (simple-array (unsigned-byte 32) (*)) p) (type fixnum stride x0 y0 x1 y1 v)
+           (optimize (speed 3) (safety 0)))
+  (let ((a (+ (* y0 stride) x0)) (n (- x1 x0)))
+    (declare (type fixnum a n))
+    (loop for yy fixnum from y0 below y1
+          do (loop for i fixnum from a below (+ a n) do (setf (aref p i) v))
+             (setf a (+ a stride)))))
+
+(defun %narrow-plane (p stride x0 y0 x1 y1 v)
+  "%NARROW-RECT for a plane of bytes."
+  (declare (type (simple-array (unsigned-byte 8) (*)) p) (type fixnum stride x0 y0 x1 y1 v)
+           (optimize (speed 3) (safety 0)))
+  (let ((a (+ (* y0 stride) x0)) (n (- x1 x0)))
+    (declare (type fixnum a n))
+    (loop for yy fixnum from y0 below y1
+          do (loop for i fixnum from a below (+ a n) do (setf (aref p i) v))
+             (setf a (+ a stride)))))
+
+(defun %narrow-copy (dp dstride dx dy sp sstride sx sy w h)
+  "W x H of the 32-bit pixels SP at (SX,SY) to DP at (DX,DY), two arrays, both boxes inside them."
+  (declare (type (simple-array (unsigned-byte 32) (*)) dp sp) (type fixnum dstride dx dy sstride sx sy w h)
+           (optimize (speed 3) (safety 0)))
+  (let ((d (+ (* dy dstride) dx)) (s (+ (* sy sstride) sx)))
+    (declare (type fixnum d s))
+    (dotimes (k h)
+      (dotimes (i w) (setf (aref dp (the fixnum (+ d i))) (aref sp (the fixnum (+ s i)))))
+      (setf d (+ d dstride) s (+ s sstride)))))
+
 (defun fb-rect (fb x y w h color)
   "Filled rectangle at (X,Y), W x H, in COLOR (clipped to the fb and any clip box).
 
    One FILL per row, not a pixel loop: this is also the CLIPPED path of FB-FILL, so a
    compositor clearing a damage box before redrawing it lands here, and the pixel loop
    made that ~35x dearer than the unclipped whole-array FILL it stands in for —
-   measured 3.71 ms against 0.11 ms to cover a 900x620 box."
+   measured 3.71 ms against 0.11 ms to cover a 900x620 box.  A narrow one is stored by hand (+NARROW+)."
   (let* ((fw (fb-width fb)) (fh (fb-height fb)) (clip (fb-clip fb))
          (x0 (max 0 x (if clip (first clip) 0)))  (y0 (max 0 y (if clip (second clip) 0)))
          (x1 (min fw (+ x w) (if clip (third clip) fw))) (y1 (min fh (+ y h) (if clip (fourth clip) fh)))
@@ -428,18 +462,46 @@ would not have to visit every call site in the tree."
           (let ((yp (fb-y fb)) (up (fb-u fb)) (vp (fb-v fb)) (cw (fb-chroma-width fb))
                 (yc (%rgb-y c)) (uc (%rgb-u c)) (vc (%rgb-v c))
                 (cx0 (ash x0 -1)) (cx1 (ash (1+ x1) -1)))
-            (loop for yy from y0 below y1
-                  for row = (* yy fw)
-                  do (fill yp yc :start (+ row x0) :end (+ row x1)))
-            (loop for cy from (ash y0 -1) below (ash (1+ y1) -1)
-                  for row = (* cy cw)
-                  do (fill up uc :start (+ row cx0) :end (+ row cx1))
-                     (fill vp vc :start (+ row cx0) :end (+ row cx1))))
-          (loop for yy from y0 below y1
-                for row = (* yy fw)
-                do (fill px c :start (+ row x0) :end (+ row x1))))))
+            (if (<= (- x1 x0) +narrow+)
+                (let ((cy0 (ash y0 -1)) (cy1 (ash (1+ y1) -1)))
+                  (when (< y0 y1)
+                    (%narrow-plane yp fw x0 y0 x1 y1 yc)
+                    (%narrow-plane up cw cx0 cy0 cx1 cy1 uc)
+                    (%narrow-plane vp cw cx0 cy0 cx1 cy1 vc)))
+                (progn
+                  (loop for yy from y0 below y1
+                        for row = (* yy fw)
+                        do (fill yp yc :start (+ row x0) :end (+ row x1)))
+                  (loop for cy from (ash y0 -1) below (ash (1+ y1) -1)
+                        for row = (* cy cw)
+                        do (fill up uc :start (+ row cx0) :end (+ row cx1))
+                           (fill vp vc :start (+ row cx0) :end (+ row cx1))))))
+          (if (<= (- x1 x0) +narrow+)
+              (%narrow-rect px fw x0 y0 x1 y1 c)
+              (loop for yy from y0 below y1
+                    for row = (* yy fw)
+                    do (fill px c :start (+ row x0) :end (+ row x1)))))))
   (fb-touch fb)
   fb)
+
+(defun %tint-rows (px stride x0 y0 x1 y1 color a keep)
+  "FB-TINT's pixels, X8R8G8B8.  A channel at a time: red and blue in one product are 32 bits, a bignum a pixel where
+   a fixnum has 30 (a window's shadow was most of each step of its drag on a PowerBook G4)."
+  (declare (type (simple-array (unsigned-byte 32) (*)) px) (type fixnum stride x0 y0 x1 y1 color keep)
+           (type (integer 0 256) a) (optimize (speed 3) (safety 0)))
+  (let* ((ia (- 256 a)) (r (* (ldb (byte 8 16) color) a)) (g (* (ldb (byte 8 8) color) a)) (b (* (ldb (byte 8 0) color) a))
+         (o (+ (* y0 stride) x0)) (n (- x1 x0)))
+    (declare (type (integer 0 256) ia) (type (unsigned-byte 16) r g b) (type fixnum o n))
+    (loop for yy fixnum from y0 below y1
+          do (loop for i fixnum from o below (+ o n)
+                   do (let ((p (logand (aref px i) #xffffff)))
+                        (declare (type (unsigned-byte 24) p))
+                        (unless (= p keep)
+                          (setf (aref px i)
+                                (logior (ash (ash (the fixnum (+ (the fixnum (* (ldb (byte 8 16) p) ia)) r)) -8) 16)
+                                        (logand #xff00 (the fixnum (+ (the fixnum (* (ldb (byte 8 8) p) ia)) g)))
+                                        (ash (the fixnum (+ (the fixnum (* (ldb (byte 8 0) p) ia)) b)) -8))))))
+             (setf o (+ o stride)))))
 
 (defun fb-tint (fb x y w h color a &optional keep)
   "COLOR over the rectangle (X,Y), W x H, of FB at opacity A in 256ths (clipped to the fb and any clip box), in either
@@ -464,16 +526,8 @@ would not have to visit every call site in the tree."
               (plane (fb-y fb) fw (%rgb-y color) x0 y0 x1 y1)
               (plane (fb-u fb) cw (%rgb-u color) cx0 cy0 cx1 cy1)
               (plane (fb-v fb) cw (%rgb-v color) cx0 cy0 cx1 cy1)))
-          (let ((px (fb-pixels fb)) (rb (* (logand color #xff00ff) a)) (g (* (logand color #x00ff00) a)) (keep (or keep -1)))
-            (declare (type (simple-array (unsigned-byte 32) (*)) px) (type fixnum rb g keep))
-            (loop for yy fixnum from y0 below y1
-                  do (loop for i fixnum from (+ (* yy fw) x0) below (+ (* yy fw) x1)
-                           do (let ((p (aref px i)))
-                                (declare (type (unsigned-byte 32) p))
-                                (unless (= p keep)
-                                  (setf (aref px i)
-                                        (logior (logand #xff00ff (ash (+ (* (logand p #xff00ff) ia) rb) -8))
-                                                (logand #x00ff00 (ash (+ (* (logand p #x00ff00) ia) g) -8))))))))))
+          (%tint-rows (fb-pixels fb) fw x0 y0 x1 y1 (logand color #xffffff) a
+                      (if keep (logand keep #xffffff) -1)))
       (fb-touch fb))
     fb))
 

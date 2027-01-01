@@ -243,17 +243,15 @@
            (cx1 (if clip (the fixnum (third clip)) dw)) (cy1 (if clip (the fixnum (fourth clip)) dh)))
       (declare (type (simple-array (unsigned-byte 32) (*)) spx dpx)
                (fixnum sw sh dw dh ox oy cx0 cy0 cx1 cy1))
-      (dotimes (sy sh)
-        (declare (fixnum sy))
-        (let ((dy (+ oy sy)))
-          (declare (fixnum dy))
-          (when (and (< -1 dy dh) (<= cy0 dy) (< dy cy1))
-            (let* ((drow (* dy dw)) (srow (* sy sw))
-                   (dx0 (max 0 ox cx0)) (dx1 (min dw (+ ox sw) cx1)))
-              (declare (fixnum drow srow dx0 dx1))
-              (when (< dx0 dx1)
-                (replace dpx spx :start1 (+ drow dx0) :end1 (+ drow dx1)
-                                 :start2 (+ srow (- dx0 ox)))))))))))
+      (let ((x0 (max 0 ox cx0)) (x1 (min dw (+ ox sw) cx1)) (y0 (max 0 oy cy0)) (y1 (min dh (+ oy sh) cy1)))
+        (declare (fixnum x0 x1 y0 y1))
+        (when (and (< x0 x1) (< y0 y1))
+          (if (and (<= (- x1 x0) glass::+narrow+) (not (eq spx dpx)))
+              (glass::%narrow-copy dpx dw x0 y0 spx sw (- x0 ox) (- y0 oy) (- x1 x0) (- y1 y0))
+              (loop for dy fixnum from y0 below y1
+                    do (let ((drow (* dy dw)) (srow (+ (* (- dy oy) sw) (- x0 ox))))
+                         (declare (fixnum drow srow))
+                         (replace dpx spx :start1 (+ drow x0) :end1 (+ drow x1) :start2 srow)))))))))
 
 ;;; ---- the frame ---------------------------------------------------------------------------------
 

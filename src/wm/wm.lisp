@@ -686,13 +686,22 @@
                   (glass:with-fb-clip (fb bx by bw bh) (blit-fb (surf-fb s) (sx s) (sy s) fb)))))
           (error (e) (note-surface-error wm s e) nil))))))
 
+(defun windows-in (wm box)
+  "The windows that show in BOX (NIL = the screen), lowest first: those that reach into it, shadow included, down to
+   one that covers all of it.  A drag step repaints four thin strips, and drew every window on the desk for each."
+  (let ((in '()))
+    (dolist (s (stack wm) in)
+      (let ((b (window-box s)))
+        (when (or (null box) (boxes-overlap-p (cast-box b) box)) (push s in))
+        (when (and box (box-inside-p box b)) (return in))))))
+
 (defun composite-whole (wm fb box)
   "Rebuild BOX (NIL = the screen) bottom up: workspace, windows, wireframe, menus."
   (unless (covered-p wm box)
     (if (rack-p wm) (glass:fb-fill fb *rack-panel*) (draw-workspace fb)))   ; the rack: filler, not a workspace
   (if (rack-p wm)
       (rack-draw-units wm fb)
-      (dolist (s (reverse (stack wm)))
+      (dolist (s (windows-in wm box))
         (handler-case (draw-surface wm s fb)
           (error (e) (note-surface-error wm s e)))))
   (when (rack-p wm) (rack-draw-bar wm fb) (rack-draw-lift wm fb))

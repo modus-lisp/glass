@@ -86,6 +86,14 @@
         (funcall dirty-p)
         (check (format nil "~a: the station's clock: the window's colour around a white face" name)
                (and (= (look :paper) (fb-get fb 1 1)) (> (count #xfafafa (fb-pixels fb)) 10000)))
+        (let* ((before (copy-seq (fb-pixels fb))) (box (loop for b = (funcall dirty-p) until (consp b) finally (return b))))
+          (check "  a frame says which part of it changed"
+                 (destructuring-bind (x y w h) box
+                   (and (< (* w h) 40000)
+                        (loop for i from 0 below 40000
+                              always (or (= (aref before i) (aref (fb-pixels fb) i))
+                                         (multiple-value-bind (r c) (floor i 200)
+                                           (and (<= x c (+ x w -1)) (<= y r (+ y h -1))))))))))
         (use-look (if (eq name :dark) :light :dark))
         (funcall resize 200 200) (funcall dirty-p)
         (check "  the other look around it, the same face"

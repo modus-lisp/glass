@@ -417,7 +417,7 @@
                      shown-sweep -1 shown-boxes :full)))
       (layout)
       (values nil nil
-              ;; DIRTY-P: every frame the hands are somewhere new
+              ;; DIRTY-P: every frame the hands are somewhere new, the (X Y W H) that changed
               (lambda ()
                 (multiple-value-bind (ut us) (funcall now)
                   ;; DECODE-UNIVERSAL-TIME once a second, not a frame: UT is a bignum on a 30-bit
@@ -432,8 +432,9 @@
                       (unless (and (= sweep shown-sweep) (= m shown-m) (= h shown-h))
                         (setf shown-sweep sweep shown-m m shown-h h)
                         (let ((cx (* (glass:fb-width fb) 8)) (cy (* (glass:fb-height fb) 8)) (g geo) (red #xd01010)
-                              (full (eq shown-boxes :full)) (refresh '()) (boxes '()))
-                          (declare (type (simple-array fixnum (*)) g))
+                              (full (eq shown-boxes :full)) (refresh '()) (boxes '())
+                              (ux0 most-positive-fixnum) (uy0 most-positive-fixnum) (ux1 -1) (uy1 -1))   ; all that changed
+                          (declare (type (simple-array fixnum (*)) g) (fixnum ux0 uy0 ux1 uy1))
                           (macrolet ((box (form)
                                        `(multiple-value-bind (x0 y0 x1 y1) ,form
                                           (when (and (<= x0 x1) (<= y0 y1)) (push (list x0 y0 x1 y1) boxes)))))
@@ -459,15 +460,17 @@
                                                (aref g 13) red)))
                               (box (%sc-disc fb cx cy (aref g 14) red))))
                           (flet ((changed (x0 y0 x1 y1)
+                                   (setf ux0 (min ux0 x0) uy0 (min uy0 y0) ux1 (max ux1 x1) uy1 (max uy1 y1))
                                    (when yuv
                                      (glass:fb-xrgb-rect-i420 out fb 0 0 x0 y0 (1+ x1) (1+ y1)))
                                    (when damage (funcall damage x0 y0 x1 y1))))
                             (if full
                                 (changed 0 0 (1- (glass:fb-width fb)) (1- (glass:fb-height fb)))
                                 (dolist (b (append refresh shown-boxes boxes)) (apply #'changed b))))
-                          (setf shown-boxes boxes))
-                        (glass:fb-touch out)
-                        t)))))
+                          (setf shown-boxes boxes)
+                          (glass:fb-touch out)
+                          ;; only where the hands were and are: the window manager draws no more than that again
+                          (if (< ux1 ux0) t (list ux0 uy0 (- (1+ ux1) ux0) (- (1+ uy1) uy0)))))))))
               nil
               nil
               ;; RESIZE-FN: a new dial at the new size, drawn at the next frame
