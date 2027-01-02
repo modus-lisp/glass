@@ -20,7 +20,7 @@
    ;; serving it
    #:serve-wm #:start-wm #:stop-wm #:*wm-apps* #:*wm-optional-apps* #:wm-available-apps
    ;; embedding it (the same shape as glass.desk's MAKE-DESK / DESK-POINTER / DESK-TICK)
-   #:make-wm #:wm-register-app #:wm-register-action #:wm-actions #:wm-open #:wm-retitle #:wm-pointer #:wm-key #:wm-tick #:wm-redraw #:wm-resize-screen
+   #:make-wm #:wm-register-app #:wm-register-action #:wm-actions #:wm-open #:wm-open-bare #:wm-place-bare #:wm-retitle #:wm-pointer #:wm-key #:wm-tick #:wm-redraw #:wm-resize-screen
    ;; choosing a part of the screen (capture.lisp)
    #:wm-capture #:wm-capturing #:wm-capture-cancel #:wm-notice #:*capture-options* #:window-picture #:wm-picture-under
    ;; the rack (rack.lisp): windows as rack units, for a phone

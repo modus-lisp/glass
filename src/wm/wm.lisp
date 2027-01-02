@@ -123,6 +123,7 @@
   (props-fn nil)                        ; (lambda ()): the settings button in its title bar was pressed; NIL: no button
   (ask-fn nil)                          ; (lambda ()): someone wants it closed, which it does or not (unsaved work); NIL: it is closed
   (pin nil)                             ; a menu kept open by its pushpin (WM-PIN-MENU), not an application's window
+  (bare nil)                            ; no frame, and it does not take the keys: a menu, a list or a tip of the window this names
   (scale 1)                             ; DENSITY: screen pixels to one of its own -- the WM's density for an
                                         ; app that draws in points (magnified), 1 for one that draws in pixels
   (err-count 0)
@@ -443,6 +444,7 @@
 
 (defun window-box-at (s cx cy)
   "The decorated (x y w h) S would occupy with its content at (CX,CY)."
+  (when (surf-bare s) (return-from window-box-at (list cx cy (surf-cw s) (surf-ch s))))
   (list (- cx (wm-border)) (- cy (wm-titleh) (wm-border))
         (+ (surf-cw s) (* 2 (wm-border))) (+ (wm-titleh) (surf-ch s) (* 2 (wm-border)))))
 
@@ -651,6 +653,10 @@
 
 (defun draw-surface (wm s fb)
   (let ((cx (sx s)) (cy (sy s)))
+    (when (surf-bare s)
+      (wm-shadow fb cx cy (surf-cw s) (surf-ch s))
+      (if (= (surf-scale s) 1) (blit-fb (surf-fb s) cx cy fb) (blit-fb-scaled (surf-fb s) cx cy fb (surf-scale s)))
+      (return-from draw-surface nil))
     (%place-video s fb cx cy)
     (unless (rack-p wm) (destructuring-bind (x y w h) (window-box s) (wm-shadow fb x y w h)))
     (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s (eq s (wm-focus wm)))
@@ -848,6 +854,9 @@
   "Window S by itself, its frame included and nothing over it: a new framebuffer the size of its WINDOW-BOX."
   (destructuring-bind (x y w h) (window-box s)
     (let ((fb (glass:make-framebuffer w h glass:+black+ :xrgb)) (cx (- (sx s) x)) (cy (- (sy s) y)))
+      (when (surf-bare s)
+        (if (= (surf-scale s) 1) (blit-fb (surf-fb s) 0 0 fb) (blit-fb-scaled (surf-fb s) 0 0 fb (surf-scale s)))
+        (return-from window-picture fb))
       (wm-frame fb cx cy (surf-cw s) (surf-ch s) (surf-deco s)
                 (lambda ()
                   (if (= (surf-scale s) 1)
@@ -1034,9 +1043,31 @@
   (if (surf-ask-fn s) (funcall (surf-ask-fn s)) (wm-close wm s)))
 
 (defun wm-raise (wm s)
-  (unless (eq s (wm-topmost wm))
-    (seat-restack wm s (incf (wm-zclock wm)))
-    (wm-composite wm (window-box s))))
+  "S to the top, and above it the frameless ones that are its own."
+  (let ((own (remove-if-not (lambda (w) (eq (surf-bare w) s)) (stack wm))))
+    (unless (or (eq s (wm-topmost wm)) (and own (eq s (nth (length own) (stack wm)))))
+      (seat-restack wm s (incf (wm-zclock wm)))
+      (dolist (w (reverse own)) (seat-restack wm w (incf (wm-zclock wm))))
+      (wm-composite wm (box-union (mapcar #'window-box (cons s own)))))))
+
+(defun wm-open-bare (wm owner fb x y &key on-pointer dirty-p (title "") (scale 1))
+  "A window without a frame, FB at (X,Y) of the screen, on top: a menu, a list or a tip of the window OWNER (or T).
+The keys stay where they are, and no place is remembered.  The window; WM-CLOSE ends it."
+  (let ((s (%make-surf :fb fb :x x :y y :title title :pin t :bare (or owner t) :on-pointer on-pointer :dirty-p dirty-p
+                       :scale scale :z (incf (wm-zclock wm)))))
+    (push s (wm-surfaces wm))
+    (damage wm (cast-box (window-box s)))
+    (loop for (seat . box) in (others-boxes wm s) do (seat-damage seat (cast-box box)))
+    s))
+
+(defun wm-place-bare (wm s x y &optional w h)
+  "The frameless S is at (X,Y) from now on, and W x H of its own pixels when these are said: what it shows is to be drawn again then."
+  (let ((old (window-box s)))
+    (when (and w (not (and (= w (glass:fb-width (surf-fb s))) (= h (glass:fb-height (surf-fb s))))))
+      (with-others-damaged (wm s) (glass:fb-resize (surf-fb s) w h))
+      (forget-copy-bases wm s))
+    (seat-move wm s x y)
+    (damage wm (cast-box old)) (damage wm (cast-box (window-box s)))))
 
 (defun wm-lower (wm s)
   "Back: behind every other window (a ticket below every other: the counter's next, negated)."
@@ -1156,6 +1187,7 @@
         (multiple-value-bind (kx ky ks) (wm-close-button-box cw)
           (let ((region
                   (cond
+                    ((surf-bare s) (and (<= cx x (+ cx cw -1)) (<= cy y (+ cy ch -1)) :content))
                     ((not (and (<= (- cx b) x (+ cx cw b -1)) (<= (- ty b) y (+ cy ch b -1)))) nil)
                     ((and (<= (+ cx bx) x (+ cx bx bs)) (<= (+ ty by) y (+ ty by bs))) :winmenu)
                     ((and buttons (not (surf-pin s)) (> cw (* 4 (wm-titleh)))
