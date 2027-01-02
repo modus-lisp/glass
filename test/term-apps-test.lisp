@@ -98,10 +98,12 @@
         (setf (svref (glass-repl::listener-owner l) slot) token)
         (glass-repl::listener-post l (list :eval slot token "(term-apps-sq 9) (length *term-apps-v*)"))
         (until (lambda ()
+                 ;; the slot was the closed window's: what was still on its way to it has its token
                  (dolist (m (glass::mb-take (svref (glass-repl::listener-replies l) slot)) done)
-                   (case (first m)
-                     (:out (push (third m) out))
-                     (:done (setf done t))))))
+                   (when (eql (second m) token)
+                     (case (first m)
+                       (:out (push (third m) out))
+                       (:done (setf done t)))))))
         (setf (svref (glass-repl::listener-owner l) slot) nil)
         (note "the listener evaluated a DEFUN'd function and printed 81 and 2"
               (equal (apply #'concatenate 'string (reverse out)) (format nil "81~%2~%"))))
@@ -116,8 +118,10 @@
                          ;; the command as typed, across the rows it wrapped onto: the prompt is
                          ;; the working directory, and a long one pushes the line past 60 columns
                          (and (search "echo sum=$((6*7))" (apply #'concatenate 'string text))
-                              (some (lambda (l) (string= l "sum=42")) text)
-                              (some (lambda (l) (string= l "12 60")) text))))))
+                              ;; (keys that arrive before the shell's line editor are echoed by the
+                              ;; tty as well: the output then starts on the spare copy's line)
+                              (some (lambda (l) (eql (search "sum=42" l) 0)) text)
+                              (some (lambda (l) (eql (search "12 60" l) 0)) text))))))
         ;; ctrl and arrows: Left into the line, type there, C-e to the end, type again
         (keys (lambda (d k) (glass-term:on-key tm d k)) "echo b")
         (glass-term:on-key tm t #xff51)                                   ; Left
